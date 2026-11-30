@@ -5,7 +5,28 @@
   <button id="wrap" class="secondary" disabled hidden title="Ask Claude to finish safely, summarize, and end the session">Wrap up</button>
   <button id="end" class="secondary" hidden>End session</button>
 </header>
-<section id="joinCard" class="join-card">
+<section id="inviteCard" class="join-card" hidden>
+  <h2>Join a shared Claude session</h2>
+  <p class="muted">Use someone else's Claude from here. They start sharing on their side and send you an <strong>invite</strong>.</p>
+  <label class="invite-field" for="inviteIn"><strong>1. Paste the invite</strong></label>
+  <textarea id="inviteIn" rows="3" placeholder="qp1_…" spellcheck="false" autocomplete="off"></textarea>
+  <p class="muted help">The long code starting with <code>qp1_</code> that the sharer copied with <em>Copy invite</em>. Not the relay URL.</p>
+  <p id="inviteError" class="error" role="alert"></p>
+  <div id="mismatch" class="relay-mismatch" hidden>
+    <strong>This invite uses a different relay than yours.</strong>
+    <div class="mm-row">Invite's relay: <code id="mmInvite"></code></div>
+    <div class="mm-row">Your relay: <code id="mmMine"></code></div>
+    <p class="muted help">You and the sharer must use the same relay.</p>
+    <div class="row"><button id="mmSwitch" type="button">Switch to the invite's relay and continue</button></div>
+  </div>
+  <p class="relay-line muted"><strong>2. Check the relay</strong>: <code id="inviteRelay">not set</code>
+    · <button id="copyInviteRelay" class="link text-link" type="button">Copy</button>
+    · <button id="changeInviteRelay" class="link text-link" type="button">Change</button>
+    <br><span class="small">It must be the same relay the sharer uses.</span></p>
+  <div class="row"><button id="continueBtn" type="button">Continue</button></div>
+  <div class="chai"><span>Enjoying QuotaPool?</span><button class="chai-btn" type="button" data-support>☕ Buy me a chai</button></div>
+</section>
+<section id="joinCard" class="join-card" hidden>
   <h2 id="joinTitle">Join a shared Claude session</h2>
   <p id="joinIntro" class="muted">You'll use the sharer's Claude Code. Choose whether Claude can see this project.</p>
   <label class="check">
@@ -27,10 +48,7 @@
       <span id="ctxNote" class="muted"></span>
     </div>
   </div>
-  <p class="muted help relay-current">Relay: <code id="myRelay"></code>
-    <button id="copyMyRelay" class="link text-link" type="button">Copy</button></p>
   <div class="row"><button id="joinBtn">Join session</button></div>
-  <div class="chai"><span>Enjoying QuotaPool?</span><button class="chai-btn" type="button" data-support>☕ Buy me a chai</button></div>
 </section>
 <div class="layout" id="layout" hidden>
   <main class="chat">

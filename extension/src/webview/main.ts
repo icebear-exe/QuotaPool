@@ -127,13 +127,41 @@ window.addEventListener('message', (e) => {
       selectedLevel = m.level ?? 'balanced';
       autoApply = m.autoApply !== false;
       autoApplyIn.checked = autoApply;
-      $('myRelay').textContent = m.relay || 'not set';
       testMode = !!m.test;
       $('pendingActions').hidden = autoApply;
       myName = cleanName(m.myName);
       sharerName = cleanName(m.sharerName);
       applyNames();
+      $('inviteCard').hidden = true;
+      $('joinCard').hidden = false;
       showJoin(initMsg.folders);
+      break;
+    case 'askInvite':
+      // Step 1 of joining: the invite and the relay, before the session options.
+      $('inviteCard').hidden = false;
+      $('joinCard').hidden = true;
+      setStatus('offline', 'Not connected yet');
+      $('inviteRelay').textContent = m.relay || 'not set';
+      if (m.invite) {
+        inviteIn.value = m.invite;
+        checkInvite();
+      } else inviteIn.focus();
+      break;
+    case 'relay':
+      $('inviteRelay').textContent = m.relay || 'not set';
+      $('mismatch').hidden = true;
+      $('inviteError').textContent = '';
+      break;
+    case 'inviteResult':
+      continueBtn.disabled = false;
+      continueBtn.textContent = 'Continue';
+      ($('mmSwitch') as HTMLButtonElement).disabled = false;
+      $('inviteError').textContent = m.message || '';
+      $('mismatch').hidden = !m.mismatch;
+      if (m.mismatch) {
+        $('mmInvite').textContent = m.mismatch.invite;
+        $('mmMine').textContent = m.mismatch.mine || 'not set';
+      }
       break;
     case 'sessions':
       renderSessions(m.sessions ?? []);
@@ -207,11 +235,39 @@ function runTestAction(action: string, text?: string): void {
 }
 vscode.postMessage({ type: 'ready' });
 
-$('copyMyRelay').addEventListener('click', () => {
-  vscode.postMessage({ type: 'copyText', text: $('myRelay').textContent });
-  $('copyMyRelay').textContent = 'Copied';
-  setTimeout(() => ($('copyMyRelay').textContent = 'Copy'), 1500);
+// ---------------- step 1: invite + relay
+const inviteIn = $('inviteIn') as HTMLTextAreaElement;
+const continueBtn = $('continueBtn') as HTMLButtonElement;
+function checkInvite(): void {
+  $('inviteError').textContent = '';
+  $('mismatch').hidden = true;
+  if (!inviteIn.value.trim()) {
+    $('inviteError').textContent = 'Paste the invite first.';
+    inviteIn.focus();
+    return;
+  }
+  continueBtn.disabled = true;
+  continueBtn.textContent = 'Checking…';
+  vscode.postMessage({ type: 'checkInvite', text: inviteIn.value });
+}
+continueBtn.addEventListener('click', checkInvite);
+inviteIn.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    checkInvite();
+  }
 });
+inviteIn.addEventListener('input', () => ($('inviteError').textContent = ''));
+$('mmSwitch').addEventListener('click', () => {
+  ($('mmSwitch') as HTMLButtonElement).disabled = true;
+  vscode.postMessage({ type: 'switchRelay', text: inviteIn.value });
+});
+$('copyInviteRelay').addEventListener('click', () => {
+  vscode.postMessage({ type: 'copyText', text: $('inviteRelay').textContent });
+  $('copyInviteRelay').textContent = 'Copied';
+  setTimeout(() => ($('copyInviteRelay').textContent = 'Copy'), 1500);
+});
+$('changeInviteRelay').addEventListener('click', () => vscode.postMessage({ type: 'changeRelay' }));
 
 // "Buy me a chai" links: the extension opens the page.
 document.addEventListener('click', (e) => {

@@ -499,3 +499,19 @@ button.chai-btn:focus-visible { outline: 2px solid var(--vscode-focusBorder); ou
 
 /* The saved relay URL, shown in full so it can be read and copied. */
 .relay-current code, .relay-line code { user-select: all; word-break: break-all; }
+
+/* Join, step 1: the invite and the relay. */
+#inviteIn {
+  width: 100%; box-sizing: border-box; margin: 6px 0 4px; padding: 8px 10px; resize: vertical;
+  font-family: var(--vscode-editor-font-family, monospace); font-size: 12px;
+  /* Same look as the chat box: follows the VS Code theme (dark or light). */
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.12));
+  border: 1px solid var(--vscode-input-border, var(--border));
+  border-radius: var(--radius);
+}
+#inviteIn::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
+#inviteIn:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.invite-field { display: block; margin-top: 12px; }
+.mm-row { margin-top: 4px; }
+.relay-mismatch { margin: 8px 0; }

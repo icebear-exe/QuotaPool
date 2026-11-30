@@ -45,7 +45,12 @@ const toPage = (m) => window.postMessage(m, '*');
 window.acquireVsCodeApi = () => ({
   postMessage: async (m) => {
     console.log('[host] <-', m.type);
-    if (m.type === 'ready') {
+    // Step 1, like the extension: ask for the invite (pre-filled here), then the session options.
+    if (m.type === 'ready') { toPage({ type: 'askInvite', relay: '${RELAY}', invite: '' }); return; }
+    if (m.type === 'checkInvite' || m.type === 'switchRelay') {
+      const real = await (await fetch('/invite')).text();
+      if (m.text.trim() !== real.trim()) { toPage({ type: 'inviteResult', ok: false, message: m.text.trim().startsWith('http') ? "That's a relay URL, not an invite. Paste the invite (it starts with qp1_)." : "That doesn't look like an invite. It's the long code starting with qp1_ that the sharer copied." }); return; }
+      toPage({ type: 'inviteResult', ok: true });
       toPage({ type: 'init', invite: await (await fetch('/invite')).text(), folders: ['demo-project'], p2p: true,
         level: 'balanced', myName: 'Ansh', sharerName: 'Rahul',
         levels: [

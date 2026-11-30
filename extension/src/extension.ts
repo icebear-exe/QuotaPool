@@ -51,62 +51,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
       // The connection comes from your own relay setting; the invite only has to match it.
       const relay = await ensureRelay(ctx, 'Connect to a relay before joining. Use the same relay as the person sharing with you.');
       if (!relay) return;
-      const text =
-        inviteArg ??
-        (await vscode.window.showInputBox({
-          title: 'Join a shared Claude session',
-          prompt: 'Paste the invite you got from the sharer',
-          placeHolder: 'qp1_…',
-          ignoreFocusOut: true,
-          password: true,
-          validateInput: (v) => {
-            try {
-              const i = decodeInvite(v);
-              return i.exp < Date.now() ? 'This invite has expired' : null;
-            } catch (e) {
-              return (e as Error).message;
-            }
-          },
-        }));
-      if (!text) return;
-      const invite = decodeInvite(text.trim());
-      const inviteRelay = normalizeRelayUrl(invite.relay);
-      if (inviteRelay !== configuredRelay()) {
-        const SWITCH = "Switch to the invite's relay";
-        const STEPS = 'Change it myself';
-        const pick = await vscode.window.showErrorMessage(
-          'Relay mismatch: this invite is for a different relay than yours.',
-          {
-            modal: true,
-            detail: [
-              `Invite's relay:  ${inviteRelay}`,
-              `Your relay:      ${configuredRelay()}`,
-              '',
-              'You and the sharer must use the same relay URL. To fix it:',
-              `1. Click "${SWITCH}" (it's checked first, then you join), or`,
-              '2. Status bar QuotaPool → Change relay → "Already have a relay URL?" → paste the invite\'s relay → Connect, then join again.',
-              '',
-              'Or ask the sharer to switch to your relay and send a new invite.',
-            ].join('\n'),
-          },
-          SWITCH,
-          STEPS,
-        );
-        if (pick === STEPS) {
-          openRelaySetup(ctx, `The invite is for ${inviteRelay}. It's filled in below: click Connect, then join again.`, inviteRelay);
-          return;
-        }
-        if (pick !== SWITCH) return;
-        const err = await switchRelay(inviteRelay);
-        if (err) {
-          void vscode.window.showErrorMessage(`Couldn't switch to the invite's relay (${inviteRelay}): ${err}`);
-          return;
-        }
-        void vscode.window.showInformationMessage(`Your relay is now ${inviteRelay}.`);
+      // The panel asks for the invite (and shows the relay); an invite passed in is checked there.
+      if (current && !current.joined) {
+        current.reveal(inviteArg);
+        return;
       }
       current?.dispose();
-      // The panel asks whether to share a folder or just chat.
-      current = new Session(ctx, text.trim(), store);
+      current = new Session(ctx, store, typeof inviteArg === 'string' ? inviteArg : '');
     }),
   );
 }
@@ -138,14 +89,22 @@ class Session {
   /** Files written to the project this session, with what was there before Claude's first change (null = no file). */
   private applied = new Map<string, { before: Uint8Array | null; op: 'write' | 'delete' }>();
 
+  /** The checked invite ('' until the user pastes one and clicks Continue). */
+  private invite = '';
+  private relayWatch: vscode.Disposable;
+
   constructor(
     private ctx: vscode.ExtensionContext,
-    private invite: string,
     private store: PendingStore,
+    /** An invite passed to the command: filled in and checked when the panel opens. */
+    private prefill = '',
   ) {
     store.files.clear();
     const dist = vscode.Uri.joinPath(ctx.extensionUri, 'dist');
-    this.panel = vscode.window.createWebviewPanel('quotapool', 'Remote Claude', vscode.ViewColumn.Beside, {
+    this.relayWatch = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('quotapool.relayUrl')) this.post({ type: 'relay', relay: configuredRelay() });
+    });
+    this.panel = vscode.window.createWebviewPanel('quotapool', 'Join a shared Claude', vscode.ViewColumn.Beside, {
       enableScripts: true,
       retainContextWhenHidden: true,
       localResourceRoots: [dist],
@@ -158,9 +117,43 @@ class Session {
   private webviewState: Record<string, unknown> = {};
   private webviewReady = false;
 
+  /** True once the invite was accepted (the panel moved past step 1). */
+  get joined(): boolean {
+    return !!this.invite;
+  }
+
+  reveal(invite?: string): void {
+    this.panel.reveal();
+    if (invite) this.post({ type: 'askInvite', relay: configuredRelay(), invite });
+  }
+
+  /** Step 1: checks the pasted invite; on success the panel moves on to the session options. */
+  private async checkInvite(raw: string, switchIfNeeded = false): Promise<void> {
+    const text = raw.trim().replace(/\s+/g, '');
+    const fail = (message: string) => this.post({ type: 'inviteResult', ok: false, message });
+    if (/^https?:\/\//i.test(text))
+      return fail("That's a relay URL, not an invite. Paste the invite (it starts with qp1_). To use this relay, click Change below.");
+    let invite: ReturnType<typeof decodeInvite>;
+    try {
+      invite = decodeInvite(text);
+    } catch {
+      return fail("That doesn't look like an invite. It's the long code starting with qp1_ that the sharer copied.");
+    }
+    if (invite.exp < Date.now()) return fail('This invite has expired. Ask the sharer to start a new session and send a new invite.');
+    const inviteRelay = normalizeRelayUrl(invite.relay);
+    if (inviteRelay !== configuredRelay()) {
+      if (!switchIfNeeded) return this.post({ type: 'inviteResult', ok: false, mismatch: { invite: inviteRelay, mine: configuredRelay() } });
+      const err = await switchRelay(inviteRelay);
+      if (err) return fail(`Couldn't switch to the invite's relay (${inviteRelay}): ${err}`);
+    }
+    this.invite = text;
+    this.post({ type: 'inviteResult', ok: true });
+    await this.sendInit();
+  }
+
   /** Test only: drive the panel (join, prompt, end, undo) like a user would. */
   async testAction(action: string, text?: string): Promise<void> {
-    for (let i = 0; i < 100 && !this.webviewReady; i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100 && !(this.webviewReady && this.invite); i++) await new Promise((r) => setTimeout(r, 100));
     if (action === 'undo') return this.undo([...this.applied.keys()]);
     this.post({ type: '__test', action, text });
   }
@@ -175,9 +168,16 @@ class Session {
     };
   }
 
+  /** Step 2: the session options (share a folder or chat only, earlier context). */
+  private async sendInit(): Promise<void> {
+    await this.onMessage({ type: 'initAgain' });
+    this.panel.title = 'Remote Claude';
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.relayWatch.dispose();
     this.store.files.clear();
     try {
       this.panel.dispose();
@@ -206,8 +206,21 @@ class Session {
       case '__testState':
         this.webviewState = m.state ?? {};
         break;
-      case 'ready': {
+      case 'ready':
         this.webviewReady = true;
+        if (this.invite) await this.sendInit();
+        else this.post({ type: 'askInvite', relay: configuredRelay(), invite: this.prefill });
+        break;
+      case 'checkInvite':
+        await this.checkInvite(String(m.text ?? ''));
+        break;
+      case 'switchRelay':
+        await this.checkInvite(String(m.text ?? ''), true);
+        break;
+      case 'changeRelay':
+        openRelaySetup(this.ctx);
+        break;
+      case 'initAgain': {
         const cfg = vscode.workspace.getConfiguration('quotapool');
         const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.name);
         this.post({
