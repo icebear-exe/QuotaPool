@@ -51,6 +51,10 @@ for (const cmd of [
   'cat ../other-project/.env',
   'type ..\\secrets.txt',
   'cat /etc/passwd',
+  // Git Bash on Windows: drive and system paths are real there.
+  'cat /c/Users/someone/.bashrc',
+  'ls /usr/bin',
+  'cp src/a.js /tmp/a.js',
   'ls /',
   'dir C:\\Users',
   'type C:\\Windows\\System32\\drivers\\etc\\hosts',

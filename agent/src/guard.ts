@@ -54,6 +54,8 @@ const RULES: { re: RegExp; why: string }[] = [
 /** Absolute paths: refused unless they're inside one of the shared folder's roots. */
 const ABS = /(?:^|[\s"'=(:;|&<>])((?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"';|&<>)]*)/g;
 const HARMLESS = /^(\/dev\/(null|stdout|stderr|stdin)|NUL|CON)$/i;
+/** Top-level folders of macOS, Linux and Git Bash on Windows. */
+const SYSTEM_DIRS = /^(etc|usr|bin|sbin|lib|lib64|tmp|var|opt|home|root|mnt|media|proc|sys|dev|run|srv|boot|private|Users|Volumes|Library|System|Applications|cygdrive)$/i;
 
 /**
  * Returns why a command is refused, or null when it may run.
@@ -73,8 +75,11 @@ export function checkCommand(command: string, roots: string[]): string | null {
     // "/api/users" in a grep pattern isn't a path on this computer; "/etc/passwd" or
     // "/Users/x" is. Drive letters and network paths always are.
     const unix = p.startsWith('/') && !p.startsWith('//');
-    const top = unix ? '/' + (p.split('/')[1] ?? '') : '';
-    if (!unix || top === '/' || existsSync(top)) return `it uses a path outside the project (${p})`;
+    const seg = unix ? (p.split('/')[1] ?? '') : '';
+    // System folders are real on every OS: on Windows, Claude Code runs commands in Git Bash,
+    // where /etc, /usr, /tmp and /c/Users/… exist even though no Windows folder is called /etc.
+    if (!unix || !seg || SYSTEM_DIRS.test(seg) || /^[a-z]$/i.test(seg) || existsSync('/' + seg))
+      return `it uses a path outside the project (${p})`;
   }
   return null;
 }
