@@ -49,9 +49,22 @@ async function scenario() {
   const setupTab = await until('relay setup tab', () => tabLabels().find((l) => /relay/i.test(l)), 15_000).catch(() => null);
   check('relay setup opens on first run', setupTab, setupTab || tabLabels().join(', '));
 
-  // 3. Connect to the local relay and set a name (what the setup screen saves).
+  // 3. Share before a relay is set up: the setup page asks for one, and Share opens only
+  //    after the user clicks Done (so they can copy the relay URL first).
   const cfg = vscode.workspace.getConfiguration('quotapool');
-  await cfg.update('relayUrl', process.env.QUOTAPOOL_TEST_RELAY, vscode.ConfigurationTarget.Global);
+  const isShareTab = (l) => /^(Share|Sharing)/i.test(l);
+  const relayNow = () => vscode.workspace.getConfiguration('quotapool').get('relayUrl');
+  void vscode.commands.executeCommand('quotapool.share');
+  await sleep(1500);
+  await vscode.commands.executeCommand('quotapool._test.setup', { type: 'useUrl', url: process.env.QUOTAPOOL_TEST_RELAY });
+  await until('the relay to be saved', () => relayNow(), 10_000).catch(() => null);
+  await sleep(1500);
+  check('relay connected from the setup page', relayNow(), relayNow());
+  check('Share waits on the setup page until Done', !tabLabels().some(isShareTab), tabLabels().join(', '));
+  await vscode.commands.executeCommand('quotapool._test.setup', { type: 'close' });
+  const shareTab = await until('Share to open after Done', () => tabLabels().find(isShareTab), 10_000).catch(() => null);
+  check('Share opens after Done', shareTab, tabLabels().join(', '));
+  for (const g of vscode.window.tabGroups.all) for (const t of g.tabs) if (isShareTab(t.label)) await vscode.window.tabGroups.close(t);
   await cfg.update('yourName', 'Rahul', vscode.ConfigurationTarget.Global);
 
   // 4. Share: SDK download from npm, relay session, invite.

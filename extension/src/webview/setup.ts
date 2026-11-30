@@ -196,6 +196,7 @@ window.addEventListener('message', (e) => {
       doneUrl = m.url;
       $('doneUrl').textContent = m.url;
       $('doneTitle').textContent = m.created ? 'Your relay is ready' : 'Connected to the relay';
+      $('close').textContent = m.next ? 'Done, continue' : 'Done';
       show('done');
       break;
   }

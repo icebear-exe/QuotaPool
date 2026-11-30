@@ -144,6 +144,11 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
     }),
     vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('quotapool.relayUrl') && refreshStatus()),
   );
+  // Automated test only (scripts/vscode-test.mjs): act on the setup page like its buttons do.
+  if (process.env.QUOTAPOOL_TEST)
+    ctx.subscriptions.push(
+      vscode.commands.registerCommand('quotapool._test.setup', (m: { type: string; [k: string]: unknown }) => panel?.testMessage(m)),
+    );
   void out;
   // Settings saved under the old name come along first, then the first-run check.
   void migrateOldSettings()
@@ -191,6 +196,10 @@ class RelaySetupPanel {
       panel = null;
       settle(this.result ?? (configuredRelay() || undefined));
     });
+  }
+
+  testMessage(m: { type: string; [k: string]: any }): Promise<void> {
+    return this.onMessage(m);
   }
 
   reveal(reason?: string): void {
@@ -319,8 +328,9 @@ class RelaySetupPanel {
     await this.ctx.globalState.update(PENDING_KEY, undefined);
     this.result = url;
     refreshStatus();
-    this.post({ type: 'done', url, created });
-    settle(url);
+    // Share / Join waiting for the relay continue only when this page is closed (Done),
+    // so the user can copy the URL first.
+    this.post({ type: 'done', url, created, next: waiters.length > 0 });
     // Sharing needs the Claude Agent SDK: fetch it now so the first Share is instant.
     if (!sdkFile(this.ctx)) {
       this.post({ type: 'sdk', state: 'busy', text: 'Getting the Claude Agent SDK from npm (one time, a few seconds)…' });
