@@ -1,11 +1,8 @@
 flowchart LR
-  subgraph REC["Recipient · VS Code"]
-    RP["QuotaPool panel<br/>project snapshot + local edits<br/>auto-apply · undo"]
-  end
-  subgraph SHR["Sharer · VS Code"]
-    SP["QuotaPool panel"] --> AG["Claude Agent SDK → Claude Code<br/>sandboxed temp copy of the project<br/>% of 5-hour limit enforced"]
-  end
-  RLY[("Cloudflare Worker relay<br/>1 Durable Object per session<br/>signaling + fallback transport")]
-  RP <== "WebRTC data channel (DTLS), P2P" ==> SP
-  RP <-. "wss · AES-GCM end-to-end" .-> RLY
-  SP <-. "wss · AES-GCM end-to-end" .-> RLY
+  U["👤 <b>You</b> (recipient)<br/>VS Code + QuotaPool<br/><i>your project and prompts</i>"]
+  R["🔒 <b>Relay</b><br/>a Cloudflare Worker<br/>one of you owns<br/><i>passes encrypted messages,<br/>can't read them</i>"]
+  S["💻 <b>Sharer</b><br/>VS Code + QuotaPool<br/><i>Claude works on a sandboxed<br/>copy of your project</i>"]
+
+  U <-- "prompts, files →<br/>← replies, changes" --> R
+  R <-- "prompts, files →<br/>← replies, changes" --> S
+  U -. "direct peer-to-peer link when the network allows (skips the relay)" .- S

@@ -1,7 +1,7 @@
 # QuotaPool
 
-Hit your Claude limit mid-flow? Borrow a teammate's. QuotaPool pools spare Claude quota
-across your team: chat or code on their plan from your own VS Code.
+Hit your Claude limit mid-flow? Borrow someone else's. QuotaPool lets anyone share spare
+Claude quota with you: chat or code on their plan from your own VS Code.
 
 [![Buy me a chai](https://img.shields.io/badge/Buy%20me%20a%20chai-%E2%98%95-orange)](https://buymeachai.in/icebear)
 
@@ -14,17 +14,18 @@ workspace.
 
 ```mermaid
 flowchart LR
-  subgraph REC["Recipient · VS Code"]
-    RP["QuotaPool panel<br/>snapshot + local edits<br/>auto-apply · undo"]
-  end
-  subgraph SHR["Sharer · VS Code or CLI"]
-    SP["QuotaPool panel"] --> AG["Claude Agent SDK → Claude Code<br/>sandboxed temp copy<br/>share of the 5-hour limit enforced"]
-  end
-  RLY[("Cloudflare Worker relay<br/>1 Durable Object per session<br/>signaling + fallback")]
-  RP <== "WebRTC data channel (DTLS)" ==> SP
-  RP <-. "wss · AES-GCM end-to-end" .-> RLY
-  SP <-. "wss · AES-GCM end-to-end" .-> RLY
+  U["👤 <b>You</b> (recipient)<br/>VS Code + QuotaPool<br/><i>your project and prompts</i>"]
+  R["🔒 <b>Relay</b><br/>a Cloudflare Worker<br/>one of you owns<br/><i>passes encrypted messages,<br/>can't read them</i>"]
+  S["💻 <b>Sharer</b><br/>VS Code + QuotaPool<br/><i>Claude works on a sandboxed<br/>copy of your project</i>"]
+
+  U <-- "prompts, files →<br/>← replies, changes" --> R
+  R <-- "prompts, files →<br/>← replies, changes" --> S
+  U -. "direct peer-to-peer link when the network allows (skips the relay)" .- S
 ```
+
+Everything is encrypted on your computer before it leaves, with a key that only exists in the
+invite. The relay is just a meeting point: it forwards bytes it can't read, and once a direct
+link is up, traffic skips it entirely.
 
 1. The sharer creates a session on the relay and sends the `qp1_…` invite (relay URL,
    session id, per-role token, AES key). Both sides must use the **same relay**.
