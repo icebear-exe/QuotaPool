@@ -1,8 +1,8 @@
 {
   "name": "quotapool",
   "displayName": "QuotaPool",
-  "description": "Out of Claude Code usage? Borrow a teammate's. QuotaPool lets someone share part of their Claude Code limit with you from VS Code: Claude works on a sandboxed copy of your project on their machine, and its changes land in yours.",
-  "version": "0.11.2",
+  "description": "Hit your Claude limit mid-flow? Borrow a teammate's. QuotaPool pools spare Claude quota across your team: chat or code on their plan from your own VS Code, while Claude works on their machine and the changes land in yours.",
+  "version": "0.12.0",
   "publisher": "icebear-py",
   "license": "MIT",
   "icon": "icon.png",
@@ -11,6 +11,9 @@
     "theme": "dark"
   },
   "pricing": "Free",
+  "sponsor": {
+    "url": "https://buymeachai.in/icebear"
+  },
   "keywords": [
     "claude",
     "claude code",
@@ -55,6 +58,11 @@
       {
         "command": "quotapool.setName",
         "title": "Set your name",
+        "category": "QuotaPool"
+      },
+      {
+        "command": "quotapool.support",
+        "title": "Buy me a chai (support QuotaPool)",
         "category": "QuotaPool"
       }
     ],

@@ -41,6 +41,9 @@ async function scenario() {
   check('extension is installed', ext);
   await ext.activate();
   check('extension activates', ext.isActive);
+  const tool = path.join(process.env.QUOTAPOOL_TEST_STORAGE || '', 'User', 'globalStorage', ext.id.toLowerCase(), 'wrangler');
+  await until('leftover wrangler to be removed', () => !fs.existsSync(tool), 10_000).catch(() => null);
+  check('leftover Cloudflare tool is removed at startup (frees ~270 MB)', !fs.existsSync(tool));
   const cmds = await vscode.commands.getCommands(true);
   for (const c of ['quotapool.share', 'quotapool.join', 'quotapool.setupRelay', 'quotapool.setName', 'quotapool.menu'])
     check(`command ${c}`, cmds.includes(c));

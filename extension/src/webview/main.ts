@@ -23,6 +23,7 @@ import {
   totalTokens,
 } from '../../../shared/protocol';
 
+import { follow } from './follow';
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 
@@ -64,10 +65,10 @@ const jump = el('button', 'jump secondary', 'Jump to latest ↓');
 jump.type = 'button';
 jump.hidden = true;
 logEl.parentElement!.insertBefore(jump, logEl.nextSibling);
-jump.addEventListener('click', () => {
-  pinned = true;
-  scrollToEnd(true);
-});
+// The chat and the terminal follow new output like a terminal, until the user scrolls up.
+const logFollow = follow(logEl, { onMissed: () => (jump.hidden = false), onFollow: () => (jump.hidden = true) });
+follow(term, { inner: '.cmd-out' });
+jump.addEventListener('click', () => logFollow.pin());
 
 let link: Link | null = null;
 let invite: Invite;
@@ -87,8 +88,6 @@ let ending = false;
 let wrapPending = false;
 let pendingFiles = 0;
 let models: ModelChoice[] = [];
-/** Follow new output only while the user is at the bottom of the log. */
-let pinned = true;
 let turnStarted = 0;
 let workTimer: ReturnType<typeof setInterval> | null = null;
 /** false = chat only: no project files are shared. */
@@ -100,7 +99,6 @@ let selectedLevel = 'balanced';
 /** Context from the recipient's own session, sent right after hello. */
 let contextToSend: { title: string; level: string; text: string; tokens: number; masked: number } | null = null;
 let contextSent = false;
-let termPinned = true;
 let termCmds = 0;
 /** Display names (both optional): yours, sent in hello; the sharer's, from the invite and their hello. */
 let myName = '';
@@ -114,7 +112,7 @@ function applyNames(): void {
   $('joinTitle').textContent = sharerName ? `Join ${sharerName}'s Claude` : 'Join a shared Claude session';
   $('joinIntro').textContent = `You'll use ${sharers()} Claude Code. Choose whether Claude can see this project.`;
   $('shareWith').textContent = sharer();
-  $('usageTitle').textContent = `${cap(sharers())} allocation`;
+  $('usageTitle').textContent = `${cap(sharers())} limit, shared with you`;
   $('termTitle').textContent = `Terminal on ${sharers()} machine`;
 }
 
@@ -187,7 +185,10 @@ function runTestAction(action: string, text?: string): void {
   else if (action === 'prompt') {
     input.value = text ?? '';
     void submit();
-  } else if (action === 'end') endBtn.click();
+  } else if (action === 'end') {
+    endBtn.click();
+    endBtn.click();
+  }
   vscode.postMessage({
     type: '__testState',
     state: {
@@ -204,6 +205,12 @@ function runTestAction(action: string, text?: string): void {
   });
 }
 vscode.postMessage({ type: 'ready' });
+
+// "Buy me a chai" links: the extension opens the page.
+document.addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest?.('[data-support]')) vscode.postMessage({ type: 'support' });
+});
+
 
 async function begin(inviteText: string, p2p: boolean, folderName: string): Promise<void> {
   try {
@@ -380,15 +387,11 @@ document.addEventListener('keydown', (e) => {
     note('Stopping…', 'meta');
   }
 });
-logEl.addEventListener('scroll', () => {
-  pinned = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
-  if (pinned) jump.hidden = true;
-});
 modelSel.addEventListener('change', () => usage && renderUsage(usage));
 stopBtn.addEventListener('click', () => {
   if (currentTurn) void send({ t: 'cancel', id: currentTurn });
 });
-endBtn.addEventListener('click', () => {
+confirmClick(endBtn, 'Click again to end', () => {
   if (ended || ending) return;
   ending = true;
   wrapPending = false;
@@ -442,7 +445,7 @@ async function submit(opts: { conclude?: boolean } = {}): Promise<void> {
     autoGrow();
   }
   const model = modelSel.value || undefined;
-  pinned = true;
+  logFollow.pin();
   bubble('user', conclude ? 'Wrap up: finish safely, summarize what changed, and end the session.' : text);
   assistantBubble = null;
   if (conclude) ending = true;
@@ -472,7 +475,7 @@ function updateComposer(): void {
       : currentTurn
         ? 'Esc to stop'
         : usage?.state === 'exhausted'
-          ? `${cap(sharers())} allocation is used up.`
+          ? `The limit ${sharer()} shared is used up.`
           : '';
 }
 
@@ -583,16 +586,9 @@ function append(node: HTMLElement): void {
   scrollToEnd();
 }
 
-/** Keep the newest output in view while the user is at the bottom; otherwise offer a jump button. */
+/** Scrolling now follows content by itself (follow.ts); `force` jumps back to the end. */
 function scrollToEnd(force = false): void {
-  if (!pinned && !force) {
-    jump.hidden = false;
-    return;
-  }
-  requestAnimationFrame(() => {
-    logEl.scrollTop = logEl.scrollHeight;
-    jump.hidden = true;
-  });
+  if (force) logFollow.pin();
 }
 
 function startWorking(): void {
@@ -640,13 +636,7 @@ function setModels(list: ModelChoice[]): void {
 // ---------------- terminal panel ----------------
 
 const termEntries = new Map<string, HTMLElement>();
-term.addEventListener('scroll', () => {
-  termPinned = term.scrollHeight - term.scrollTop - term.clientHeight < 30;
-});
 
-function termScroll(): void {
-  if (termPinned) requestAnimationFrame(() => (term.scrollTop = term.scrollHeight));
-}
 
 /** A new command: its own prompt line, like a real terminal. */
 function termStart(tid: string, cmd: string): void {
@@ -664,7 +654,6 @@ function termStart(tid: string, cmd: string): void {
   $('termCount').textContent = `· ${termCmds} command${termCmds === 1 ? '' : 's'}`;
   // Keep the panel light: only the last 80 commands.
   while (term.children.length > 80) term.firstElementChild?.remove();
-  termScroll();
 }
 
 function termEnd(tid: string, output: string, isError: boolean): void {
@@ -675,7 +664,6 @@ function termEnd(tid: string, output: string, isError: boolean): void {
   entry.querySelector('.cmd-status')!.textContent = isError ? '✗' : '✓';
   const text = output.replace(/\s+$/, '');
   if (text) entry.append(el('pre', 'cmd-out', text));
-  termScroll();
 }
 
 function promptLabel(): string {
@@ -886,8 +874,7 @@ function finish(text: string): void {
   wrapPending = false;
   stopWorking();
   link?.close();
-  const ratio = usage ? allocationRatio(usage) : null;
-  const used = usage && ratio !== null ? ` You used ${pct(ratio)}% of ${sharers()} allocation over ${usage.tasks} task(s).` : '';
+  const used = usage ? ` ${usageSummary(usage)}` : '';
   const files = pendingFiles
     ? ` ${pendingFiles} change(s) are waiting under Files changed: review and apply them before you close this panel.`
     : '';
@@ -902,20 +889,24 @@ function finish(text: string): void {
 
 const pct = (r: number) => Math.min(100, Math.max(0, Math.round(r * 100)));
 
-/** Task cost as a share of the allocation (people read percentages, not tokens). */
+/** Plan points as people read them: "3%", "0.5%", "under 0.1%". */
+const pts = (n: number) => (n <= 0 ? '0%' : n < 0.1 ? 'under 0.1%' : `${n < 10 && n % 1 ? n.toFixed(1) : Math.round(n)}%`);
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** What one task used, in the same units as the allocation (never a % of a %). */
 function taskShare(costUsd?: number, points?: number): string {
   if (!usage) return '';
-  if (usage.plan) {
-    if (points === undefined) return '';
-    const p = (points / usage.plan.share) * 100;
-    return `used ${p < 1 ? 'under 1' : Math.round(p)}% of the allocation`;
-  }
+  if (usage.plan) return points === undefined ? '' : `used ${pts(points)} of ${sharers()} limit`;
   if (!costUsd) return '';
-  if (usage.budgetUsd > 0) {
-    const p = (costUsd / usage.budgetUsd) * 100;
-    return `used ${p < 1 ? 'under 1' : Math.round(p)}% of the allocation`;
-  }
-  return `about $${costUsd.toFixed(2)}`;
+  return usage.budgetUsd > 0 ? `used about ${usd(costUsd)} of the ${usd(usage.budgetUsd)}` : `about ${usd(costUsd)}`;
+}
+
+/** One sentence for the end of the session. */
+function usageSummary(u: Usage): string {
+  const tasks = `${u.tasks} task${u.tasks === 1 ? '' : 's'}`;
+  if (u.plan) return `You used ${pts(u.plan.used)} of ${sharers()} 5-hour limit (out of the ${u.plan.share}% shared) over ${tasks}.`;
+  if (u.budgetUsd > 0) return `You used about ${usd(u.usedUsd)} of the ${usd(u.budgetUsd)} shared over ${tasks}.`;
+  return `You used about ${usd(u.usedUsd)} over ${tasks}.`;
 }
 
 /** "1.2M tokens · last task 84k" plus a breakdown people can read. */
@@ -944,54 +935,67 @@ function renderUsage(u: Usage): void {
   usageBox.classList.toggle('warn', u.state === 'warn');
   usageBox.classList.toggle('exhausted', u.state === 'exhausted');
   const live = u.live ? ' · updating every minute' : '';
+  const tasks = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done`;
+  const setBar = (ratio: number) => {
+    const p = pct(ratio);
+    usageBar.style.width = `${p}%`;
+    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
+  };
+  /** " · about 3 more tasks like the last one", scaled to the model picked now. */
+  const more = (remaining: number, last: number) => {
+    if (!(u.tasks && last > 0)) return '';
+    const picked = modelSel.value;
+    const ratio = picked && u.lastModel ? modelWeight(picked) / modelWeight(u.lastModel) : 1;
+    const n = Math.floor(remaining / (last * ratio));
+    const name = picked && modelFamily(picked) !== modelFamily(u.lastModel) ? ` on ${modelFamily(picked)}` : '';
+    return n >= 1 ? ` · about ${n} more task${n === 1 ? '' : 's'} like the last one${name}` : ` · probably not enough for another task like the last one${name}`;
+  };
   if (u.plan) {
-    const p = pct(allocationRatio(u) ?? 0);
-    usagePct.textContent = `${p}%`;
-    usageLabel.textContent = 'used';
-    usageBar.style.width = `${p}%`;
-    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
+    // Everything in points of the sharer's 5-hour limit: "3% of 20% used", "17% left".
     const remaining = Math.max(0, u.plan.share - u.plan.used);
-    if (u.state === 'exhausted') usageLeft.textContent = 'All used up. No new tasks can start.';
-    else if (u.tasks && u.plan.lastTask > 0) {
-      const picked = modelSel.value;
-      const ratio = picked && u.lastModel ? modelWeight(picked) / modelWeight(u.lastModel) : 1;
-      const n = Math.floor(remaining / (u.plan.lastTask * ratio));
-      const name = picked && modelFamily(picked) !== modelFamily(u.lastModel) ? ` on ${modelFamily(picked)}` : '';
-      usageLeft.textContent =
-        n >= 1 ? `Enough for about ${n} more task${n === 1 ? '' : 's'} like the last one${name}.` : `Probably not enough for another task like the last one${name}.`;
-    } else usageLeft.textContent = `${100 - p}% left for this session.`;
-    usageDetail.textContent = `${cap(sharer())} gave you ${u.plan.share}% of their 5-hour Claude limit · ${u.tasks} task${u.tasks === 1 ? '' : 's'} done${live}`;
-    updateComposer();
-    return;
-  }
-  if (u.budgetUsd > 0) {
-    const p = pct(u.usedUsd / u.budgetUsd);
-    usagePct.textContent = `${p}%`;
-    usageLabel.textContent = 'used';
-    usageBar.style.width = `${p}%`;
-    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
+    usagePct.textContent = pts(u.plan.used);
+    usageLabel.textContent = `of ${u.plan.share}% used`;
+    setBar(allocationRatio(u) ?? 0);
+    usageLeft.textContent = u.state === 'exhausted' ? 'All used up. No new tasks can start.' : `${pts(remaining)} left${more(remaining, u.plan.lastTask)}`;
+    usageDetail.textContent = `${cap(sharer())} shared ${u.plan.share}% of their 5-hour Claude limit. All numbers here are % of that limit. · ${tasks}${live}`;
+  } else if (u.budgetUsd > 0) {
     const remaining = Math.max(0, u.budgetUsd - u.usedUsd);
-    if (u.state === 'exhausted') usageLeft.textContent = 'All used up. No new tasks can start.';
-    else if (u.tasks && u.lastTaskUsd > 0) {
-      // Scale the last task's cost to the model picked now (cheaper models go further).
-      const picked = modelSel.value;
-      const ratio = picked && u.lastModel ? modelWeight(picked) / modelWeight(u.lastModel) : 1;
-      const n = Math.floor(remaining / (u.lastTaskUsd * ratio));
-      const name = picked && modelFamily(picked) !== modelFamily(u.lastModel) ? ` on ${modelFamily(picked)}` : '';
-      usageLeft.textContent =
-        n >= 1
-          ? `Enough for about ${n} more task${n === 1 ? '' : 's'} like the last one${name}.`
-          : `Probably not enough for another task like the last one${name}.`;
-    } else usageLeft.textContent = `${100 - p}% left for this session.`;
-    usageDetail.textContent = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done · about $${u.usedUsd.toFixed(2)} of $${u.budgetUsd.toFixed(2)} (Claude Code's estimate)${live}`;
+    usagePct.textContent = usd(u.usedUsd);
+    usageLabel.textContent = `of ${usd(u.budgetUsd)} used`;
+    setBar(u.usedUsd / u.budgetUsd);
+    usageLeft.textContent = u.state === 'exhausted' ? 'All used up. No new tasks can start.' : `${usd(remaining)} left${more(remaining, u.lastTaskUsd)}`;
+    usageDetail.textContent = `${cap(sharer())} shared ${usd(u.budgetUsd)} of Claude usage (Claude Code's cost estimate). · ${tasks}${live}`;
   } else {
-    usagePct.textContent = `$${u.usedUsd.toFixed(2)}`;
-    usageLabel.textContent = 'used (no limit set)';
-    usageBar.style.width = '0';
+    usagePct.textContent = usd(u.usedUsd);
+    usageLabel.textContent = 'used · no limit';
+    setBar(0);
     usageLeft.textContent = `${cap(sharer())} did not set a limit for this session.`;
-    usageDetail.textContent = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done · Claude Code's estimate${live}`;
+    usageDetail.textContent = `Claude Code's cost estimate · ${tasks}${live}`;
   }
   updateComposer();
+}
+
+/** First click arms the button ("Click again to end"), a second click within 4s confirms. */
+function confirmClick(btn: HTMLButtonElement, armedLabel: string, run: () => void): void {
+  const label = btn.textContent;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  btn.addEventListener('click', () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      btn.textContent = label;
+      btn.classList.remove('armed');
+      run();
+      return;
+    }
+    btn.textContent = armedLabel;
+    btn.classList.add('armed');
+    timer = setTimeout(() => {
+      timer = null;
+      btn.textContent = label;
+      btn.classList.remove('armed');
+    }, 4000);
+  });
 }
 
 function sleep(ms: number): Promise<void> {

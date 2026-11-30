@@ -8,10 +8,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeRelayUrl } from '../../agent/src/session';
 import { cleanName } from '../../shared/protocol';
-import { createRelay, SetupError, TOKEN_PAGE } from './cloudflare';
+import { createRelay, removeTool, SetupError, TOKEN_PAGE } from './cloudflare';
 import { ensureSdk, sdkFile } from './sdk';
 
 const WELCOMED_KEY = 'quotapool.welcomed';
+/** Buy Me a Chai (an Indian Buy Me a Coffee): the author's tip jar. */
+export const SUPPORT_URL = 'https://buymeachai.in/icebear';
 
 /** Your display name, shown to the people you share with ('' = none). */
 export function myName(): string {
@@ -92,10 +94,24 @@ export function refreshStatus(): void {
 let panel: RelaySetupPanel | null = null;
 let waiters: ((url: string | undefined) => void)[] = [];
 
-/** Opens the relay setup. `reason` is shown at the top (e.g. why it opened now). */
-export function openRelaySetup(ctx: vscode.ExtensionContext, reason?: string): void {
-  if (panel) panel.reveal(reason);
-  else panel = new RelaySetupPanel(ctx, reason);
+/**
+ * Opens the relay setup. `reason` is shown at the top (e.g. why it opened now);
+ * `suggest` pre-fills the URL field (e.g. the relay from an invite).
+ */
+export function openRelaySetup(ctx: vscode.ExtensionContext, reason?: string, suggest?: string): void {
+  if (panel) panel.reveal(reason, suggest);
+  else panel = new RelaySetupPanel(ctx, reason, suggest);
+}
+
+/** Checks a relay and makes it yours. Returns an error message, or '' when switched. */
+export async function switchRelay(url: string): Promise<string> {
+  const u = normalizeRelayUrl(url);
+  let r = await checkRelay(u);
+  if (!r.ok && /reachable/.test(r.message)) r = await checkRelay(u, 12_000);
+  if (!r.ok) return r.message;
+  await saveRelay(u);
+  refreshStatus();
+  return '';
 }
 
 /** The saved relay, or opens setup and waits for one (undefined if the user closes it). */
@@ -118,6 +134,7 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
   ctx.subscriptions.push(
     statusItem,
     vscode.commands.registerCommand('quotapool.setupRelay', () => openRelaySetup(ctx)),
+    vscode.commands.registerCommand('quotapool.support', () => vscode.env.openExternal(vscode.Uri.parse(SUPPORT_URL))),
     vscode.commands.registerCommand('quotapool.setName', async () => {
       const name = await vscode.window.showInputBox({
         title: 'Your name (optional)',
@@ -138,6 +155,7 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
           : []),
         { label: relay ? '$(gear) Change relay' : '$(gear) Set up relay', run: () => openRelaySetup(ctx) },
         { label: '$(person) Your name', description: myName() || 'not set', run: () => vscode.commands.executeCommand('quotapool.setName') },
+        { label: '$(heart) Buy me a chai', description: 'support QuotaPool', run: () => vscode.commands.executeCommand('quotapool.support') },
       ];
       const pick = await vscode.window.showQuickPick(items, { title: 'QuotaPool' });
       await pick?.run();
@@ -151,7 +169,10 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
     );
   void out;
   // Settings saved under the old name come along first, then the first-run check.
-  void migrateOldSettings()
+  // Left over from a relay setup that VS Code closed mid-way: free the space.
+  // (Done first, so it can't race a download started from the setup page.)
+  void removeTool(ctx.globalStorageUri.fsPath)
+    .then(() => migrateOldSettings())
     .catch(() => {})
     .then(() => {
       refreshStatus();
@@ -181,6 +202,7 @@ class RelaySetupPanel {
   constructor(
     private ctx: vscode.ExtensionContext,
     private reason?: string,
+    private suggest?: string,
   ) {
     const dist = vscode.Uri.joinPath(ctx.extensionUri, 'dist');
     this.panel = vscode.window.createWebviewPanel('quotapoolRelay', 'QuotaPool: relay', vscode.ViewColumn.Active, {
@@ -195,6 +217,9 @@ class RelaySetupPanel {
       this.abort?.abort();
       panel = null;
       settle(this.result ?? (configuredRelay() || undefined));
+      // Cloudflare's tool is only needed on this page: free the space once it's closed
+      // (after any running step has stopped). A later "Create my relay" downloads it again.
+      void (this.running ?? Promise.resolve()).catch(() => {}).then(() => removeTool(this.ctx.globalStorageUri.fsPath));
     });
   }
 
@@ -202,9 +227,9 @@ class RelaySetupPanel {
     return this.onMessage(m);
   }
 
-  reveal(reason?: string): void {
+  reveal(reason?: string, suggest?: string): void {
     this.panel.reveal();
-    if (reason) this.post({ type: 'reason', text: reason });
+    if (reason) this.post({ type: 'reason', text: reason, suggest });
   }
 
   private post(m: unknown): void {
@@ -214,7 +239,7 @@ class RelaySetupPanel {
   private async onMessage(m: { type: string; [k: string]: any }): Promise<void> {
     switch (m.type) {
       case 'ready':
-        this.post({ type: 'init', current: configuredRelay(), reason: this.reason, platform: process.platform, name: myName(), tokenPage: TOKEN_PAGE });
+        this.post({ type: 'init', current: configuredRelay(), reason: this.reason, platform: process.platform, name: myName(), tokenPage: TOKEN_PAGE, suggest: this.suggest });
         break;
       case 'setName':
         await saveName(String(m.name ?? ''));
@@ -254,6 +279,9 @@ class RelaySetupPanel {
       }
       case 'copy':
         await vscode.env.clipboard.writeText(String(m.text ?? ''));
+        break;
+      case 'support':
+        await vscode.commands.executeCommand('quotapool.support');
         break;
       case 'close':
         this.panel.dispose();
@@ -325,6 +353,8 @@ class RelaySetupPanel {
 
   private async finish(url: string, created: boolean): Promise<void> {
     await saveRelay(url);
+    // The relay exists now; Cloudflare's tool isn't needed any more.
+    if (created) void removeTool(this.ctx.globalStorageUri.fsPath);
     await this.ctx.globalState.update(PENDING_KEY, undefined);
     this.result = url;
     refreshStatus();

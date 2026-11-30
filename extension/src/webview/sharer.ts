@@ -4,6 +4,7 @@
 import { Link, LinkState } from '../../../shared/link';
 import { Header, PlanLimits, Usage, allocationRatio, fmtTokens, totalTokens } from '../../../shared/protocol';
 
+import { follow } from './follow';
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 
@@ -42,6 +43,7 @@ const fiveText = $('fiveText');
 const fiveUsed = $('fiveUsed');
 const fiveShare = $('fiveShare');
 const weekText = $('weekText');
+follow(activity);
 
 /** The recipient's display name ('' until they join, or if they gave none). */
 let peerName = '';
@@ -59,6 +61,8 @@ let expAt = 0;
 let ended = false;
 let firstActivity = true;
 let busy = false;
+/** Start stays disabled until the limits are read: the allocation depends on them. */
+let limitsReady = false;
 
 window.addEventListener('message', (e) => {
   const m = e.data as { type: string; [k: string]: any };
@@ -84,7 +88,7 @@ window.addEventListener('message', (e) => {
       progress.textContent = m.text;
       break;
     case 'error':
-      startBtn.disabled = false;
+      startBtn.disabled = !limitsReady;
       progress.textContent = '';
       if (live.hidden) showError(m.message);
       else addActivity('info', `Error: ${m.message}`);
@@ -116,8 +120,15 @@ window.addEventListener('message', (e) => {
 });
 vscode.postMessage({ type: 'ready' });
 
+// "Buy me a chai" links: the extension opens the page.
+document.addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest?.('[data-support]')) vscode.postMessage({ type: 'support' });
+});
+
+
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (!limitsReady) return;
   if (mode === 'plan') {
     showError('');
     startBtn.disabled = true;
@@ -156,10 +167,16 @@ function onLimits(m: {
   learned?: boolean;
 }): void {
   if (m.loading) {
+    limitsReady = false;
+    startBtn.disabled = true;
+    progress.textContent = 'Reading your Claude limits…';
     limitsNote.hidden = false;
     limitsNote.textContent = 'Checking your Claude limits…';
     return;
   }
+  limitsReady = true;
+  startBtn.disabled = false;
+  progress.textContent = '';
   est = { pointsPerTask: m.pointsPerTask ?? 3, usdPerTask: m.usdPerTask ?? 0.4, learned: !!m.learned };
   const l = m.limits;
   five = l?.available ? l.fiveHour : undefined;
@@ -238,8 +255,13 @@ function renderUsdEstimate(): void {
 }
 $('changeRelay').addEventListener('click', () => vscode.postMessage({ type: 'changeRelay' }));
 copyBtn.addEventListener('click', () => vscode.postMessage({ type: 'copy' }));
+$('copyRelay').addEventListener('click', () => {
+  vscode.postMessage({ type: 'copyText', text: $('inviteRelay').textContent });
+  $('copyRelay').textContent = 'Copied';
+  setTimeout(() => ($('copyRelay').textContent = 'Copy relay URL'), 1500);
+});
 stopBtn.addEventListener('click', () => vscode.postMessage({ type: 'stopTask' }));
-endBtn.addEventListener('click', () => {
+confirmClick(endBtn, 'Click again to end', () => {
   if (ended) return;
   endBtn.disabled = true;
   stopBtn.disabled = true;
@@ -264,6 +286,7 @@ async function connect(m: {
   stopBtn.hidden = false;
   stopBtn.disabled = true;
   inviteEl.textContent = m.invite;
+  $('inviteRelay').textContent = m.relay;
   expAt = m.exp;
   tickTimer();
   setInterval(tickTimer, 15_000);
@@ -317,47 +340,47 @@ function addActivity(kind: string, text: string): void {
   const label = document.createElement('span');
   label.textContent = kind === 'prompt' ? `${peerName || 'They'} asked: ${text}` : text;
   li.append(time, label);
-  // Newest at the bottom, like a log. Follow it unless the sharer scrolled up to read.
-  const pinned = activity.scrollHeight - activity.scrollTop - activity.clientHeight < 40;
+  // Newest at the bottom, like a log; follow.ts keeps it in view unless the sharer scrolled up.
   activity.append(li);
   while (activity.children.length > 200) activity.firstChild?.remove();
-  if (pinned) activity.scrollTop = activity.scrollHeight;
 }
 
 const pct = (r: number) => Math.min(100, Math.max(0, Math.round(r * 100)));
+const pts = (n: number) => (n <= 0 ? '0%' : n < 0.1 ? 'under 0.1%' : `${n < 10 && n % 1 ? n.toFixed(1) : Math.round(n)}%`);
+const usd = (n: number) => `$${n.toFixed(2)}`;
 
 function renderUsage(u: Usage): void {
   usageBox.classList.toggle('warn', u.state === 'warn');
   usageBox.classList.toggle('exhausted', u.state === 'exhausted');
   const live = u.live ? ' · updating every minute' : '';
+  const tasks = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done`;
+  const setBar = (ratio: number) => {
+    const p = pct(ratio);
+    usageBar.style.width = `${p}%`;
+    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
+  };
+  const usedUp = 'Used up. Claude stops and the session ends after the current task.';
   if (u.plan) {
-    const p = pct(allocationRatio(u) ?? 0);
-    usagePct.textContent = `${p}%`;
+    // Points of your 5-hour limit: the same numbers the recipient sees.
+    usagePct.textContent = pts(u.plan.used);
     usageLabel.textContent = `of the ${u.plan.share}% you shared`;
-    usageBar.style.width = `${p}%`;
-    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
-    usageLeft.textContent =
-      u.state === 'exhausted' ? 'Used up. The session ends after the current task.' : `${100 - p}% left. Claude stops when it reaches 100%.`;
-    const win = u.plan.windowUsed !== undefined ? ` · your 5-hour limit: ${u.plan.windowUsed}% used` : '';
-    usageDetail.textContent = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done${win} · about $${u.usedUsd.toFixed(2)}${live}`;
-    renderTokenLine(u);
-    return;
-  }
-  if (u.budgetUsd > 0) {
-    const p = pct(u.usedUsd / u.budgetUsd);
-    usagePct.textContent = `${p}%`;
-    usageLabel.textContent = `of $${u.budgetUsd.toFixed(2)}`;
-    usageBar.style.width = `${p}%`;
-    usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
-    usageLeft.textContent =
-      u.state === 'exhausted' ? 'Used up. The session ends after the current task.' : `${100 - p}% left. Claude stops when it reaches 100%.`;
+    setBar(allocationRatio(u) ?? 0);
+    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${pts(Math.max(0, u.plan.share - u.plan.used))} left. Claude stops when all ${u.plan.share}% is used.`;
+    const win = u.plan.windowUsed !== undefined ? ` · your whole 5-hour limit: ${u.plan.windowUsed}% used` : '';
+    usageDetail.textContent = `${tasks}${win} · about ${usd(u.usedUsd)}${live}`;
+  } else if (u.budgetUsd > 0) {
+    usagePct.textContent = usd(u.usedUsd);
+    usageLabel.textContent = `of the ${usd(u.budgetUsd)} you shared`;
+    setBar(u.usedUsd / u.budgetUsd);
+    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${usd(Math.max(0, u.budgetUsd - u.usedUsd))} left. Claude stops when it's all used.`;
+    usageDetail.textContent = `${tasks} · Claude Code's cost estimate${live}`;
   } else {
-    usagePct.textContent = `$${u.usedUsd.toFixed(2)}`;
-    usageLabel.textContent = 'used (no limit)';
-    usageBar.style.width = '0';
+    usagePct.textContent = usd(u.usedUsd);
+    usageLabel.textContent = 'used · no limit';
+    setBar(0);
     usageLeft.textContent = 'No limit set for this session.';
+    usageDetail.textContent = `${tasks} · Claude Code's cost estimate${live}`;
   }
-  usageDetail.textContent = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done · about $${u.usedUsd.toFixed(2)} (Claude Code's estimate)${live}`;
   renderTokenLine(u);
 }
 
@@ -397,6 +420,29 @@ function tickTimer(): void {
   const h = Math.floor(left / 3_600_000);
   const m = Math.floor((left % 3_600_000) / 60_000);
   timerEl.textContent = left ? `${h ? `${h}h ` : ''}${m}m left` : 'Expired';
+}
+
+/** First click arms the button ("Click again to end"), a second click within 4s confirms. */
+function confirmClick(btn: HTMLButtonElement, armedLabel: string, run: () => void): void {
+  const label = btn.textContent;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  btn.addEventListener('click', () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      btn.textContent = label;
+      btn.classList.remove('armed');
+      run();
+      return;
+    }
+    btn.textContent = armedLabel;
+    btn.classList.add('armed');
+    timer = setTimeout(() => {
+      timer = null;
+      btn.textContent = label;
+      btn.classList.remove('armed');
+    }, 4000);
+  });
 }
 
 function log(text: string): void {

@@ -9,7 +9,7 @@ import { unzipSync } from 'fflate';
 import { cleanName, decodeInvite, isSafeRelativePath, PatchFile } from '../../shared/protocol';
 import { ProjectMirror } from './mirror';
 import { disposeShare, registerShare } from './share';
-import { configuredRelay, ensureRelay, myName, openRelaySetup, registerRelay } from './relay';
+import { configuredRelay, ensureRelay, myName, openRelaySetup, registerRelay, switchRelay } from './relay';
 import { normalizeRelayUrl } from '../../agent/src/session';
 import { ContextLevel, LEVELS, ParsedSession, buildContext, listSessions, parseSession, timeAgo } from './sessions';
 
@@ -70,17 +70,39 @@ export function activate(ctx: vscode.ExtensionContext): void {
         }));
       if (!text) return;
       const invite = decodeInvite(text.trim());
-      if (normalizeRelayUrl(invite.relay) !== configuredRelay()) {
-        const pick = await vscode.window.showWarningMessage(
-          'This invite is for a different relay.',
+      const inviteRelay = normalizeRelayUrl(invite.relay);
+      if (inviteRelay !== configuredRelay()) {
+        const SWITCH = "Switch to the invite's relay";
+        const STEPS = 'Change it myself';
+        const pick = await vscode.window.showErrorMessage(
+          'Relay mismatch: this invite is for a different relay than yours.',
           {
             modal: true,
-            detail: `Invite: ${normalizeRelayUrl(invite.relay)}\nYours: ${configuredRelay()}\n\nYou and the person sharing must use the same relay. Ask them for their relay URL and change yours.`,
+            detail: [
+              `Invite's relay:  ${inviteRelay}`,
+              `Your relay:      ${configuredRelay()}`,
+              '',
+              'You and the sharer must use the same relay URL. To fix it:',
+              `1. Click "${SWITCH}" (it's checked first, then you join), or`,
+              '2. Status bar QuotaPool → Change relay → "Already have a relay URL?" → paste the invite\'s relay → Connect, then join again.',
+              '',
+              'Or ask the sharer to switch to your relay and send a new invite.',
+            ].join('\n'),
           },
-          'Change my relay',
+          SWITCH,
+          STEPS,
         );
-        if (pick) openRelaySetup(ctx, 'The invite you pasted is for a different relay. Enter the relay URL the sharer uses.');
-        return;
+        if (pick === STEPS) {
+          openRelaySetup(ctx, `The invite is for ${inviteRelay}. It's filled in below: click Connect, then join again.`, inviteRelay);
+          return;
+        }
+        if (pick !== SWITCH) return;
+        const err = await switchRelay(inviteRelay);
+        if (err) {
+          void vscode.window.showErrorMessage(`Couldn't switch to the invite's relay (${inviteRelay}): ${err}`);
+          return;
+        }
+        void vscode.window.showInformationMessage(`Your relay is now ${inviteRelay}.`);
       }
       current?.dispose();
       // The panel asks whether to share a folder or just chat.
@@ -175,6 +197,9 @@ class Session {
 
   private async onMessage(m: { type: string; [k: string]: any }): Promise<void> {
     switch (m.type) {
+      case 'support':
+        await vscode.commands.executeCommand('quotapool.support');
+        break;
       case '__testState':
         this.webviewState = m.state ?? {};
         break;

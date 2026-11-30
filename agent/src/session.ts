@@ -284,9 +284,9 @@ export class SharerSession {
     const left = Math.max(0, this.o.exp - Date.now());
     const r = allocationRatio(u);
     const pct = u.plan
-      ? `${Math.min(100, Math.round((r ?? 0) * 100))}% of the shared limit (${u.plan.used} of ${u.plan.share} points of your 5-hour limit${u.plan.windowUsed !== undefined ? `, window ${u.plan.windowUsed}% used` : ''})`
+      ? `${u.plan.used}% of the ${u.plan.share}% of your 5-hour limit you shared${u.plan.windowUsed !== undefined ? ` (whole limit: ${u.plan.windowUsed}% used)` : ''}`
       : r !== null
-        ? `${Math.min(100, Math.round(r * 100))}% of allocation (${money(u.usedUsd)} of ${money(u.budgetUsd)})`
+        ? `${money(u.usedUsd)} of the ${money(u.budgetUsd)} you shared`
         : `${money(u.usedUsd)} used, no limit`;
     const tok = u.tokens ? ` · ${fmtTokens(totalTokens(u.tokens))} tokens` : '';
     return `Usage: ${pct}${tok} · ${u.tasks} task(s) · ${Math.floor(left / 3_600_000)}h ${Math.floor((left % 3_600_000) / 60_000)}m left`;
@@ -443,7 +443,11 @@ export class SharerSession {
       this.d.onActivity?.({ kind: 'done', text: r.ok ? 'Task finished' : `Task stopped: ${r.error ?? ''}` });
       if (u.state === 'warn' && !this.warned) {
         this.warned = true;
-        await this.send({ t: 'ev', id: h.id, ev: { k: 'status', text: 'Over 80% of the allocation is used. Consider wrapping up.' } });
+        // Same units as the usage panel: points of the limit, or dollars. Never "% of the allocation".
+        const left = u.plan
+          ? `${Math.max(0, Math.round((u.plan.share - u.plan.used) * 10) / 10)}% of the limit is left (out of ${u.plan.share}% shared)`
+          : `${money(Math.max(0, u.budgetUsd - u.usedUsd))} of the ${money(u.budgetUsd)} is left`;
+        await this.send({ t: 'ev', id: h.id, ev: { k: 'status', text: `Only ${left}. Consider wrapping up.` } });
       }
       if (u.state === 'exhausted') void this.shutdown('the allocation for this session is used up');
       else if (this.concludeAfter === h.id) void this.shutdown('the session was wrapped up');

@@ -210,6 +210,12 @@ class SharePanel {
         await vscode.env.clipboard.writeText(this.invite);
         this.post({ type: 'copied' });
         break;
+      case 'support':
+        await vscode.commands.executeCommand('quotapool.support');
+        break;
+      case 'copyText':
+        await vscode.env.clipboard.writeText(String(m.text ?? ''));
+        break;
       case 'stopTask': {
         const ok = await this.session?.stopTask();
         this.post({ type: 'activity', kind: 'info', text: ok ? 'Stopping the current task…' : 'Claude is not working on anything.' });

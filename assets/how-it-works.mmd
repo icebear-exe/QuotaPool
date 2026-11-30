@@ -1,0 +1,11 @@
+flowchart LR
+  subgraph REC["Recipient · VS Code"]
+    RP["QuotaPool panel<br/>project snapshot + local edits<br/>auto-apply · undo"]
+  end
+  subgraph SHR["Sharer · VS Code"]
+    SP["QuotaPool panel"] --> AG["Claude Agent SDK → Claude Code<br/>sandboxed temp copy of the project<br/>% of 5-hour limit enforced"]
+  end
+  RLY[("Cloudflare Worker relay<br/>1 Durable Object per session<br/>signaling + fallback transport")]
+  RP <== "WebRTC data channel (DTLS), P2P" ==> SP
+  RP <-. "wss · AES-GCM end-to-end" .-> RLY
+  SP <-. "wss · AES-GCM end-to-end" .-> RLY

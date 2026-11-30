@@ -558,6 +558,17 @@ class RetryNow extends Error {}
 /** The device login couldn't start at all (so the classic login is tried). */
 class FlowUnavailable extends Error {}
 
+/**
+ * Deletes Cloudflare's tool (wrangler, ~270 MB with its local Workers runtime) from the
+ * extension's storage. It's only needed while creating a relay; the Cloudflare login lives
+ * in wrangler's own config folder, so it survives this.
+ */
+export async function removeTool(storageDir: string): Promise<void> {
+  const dir = join(storageDir, 'wrangler');
+  if (!storageDir || !existsSync(dir)) return;
+  await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+}
+
 /** Finds the URL and code in `wrangler login --device` output. */
 export function parseDeviceCode(text: string): LoginCode | null {
   const uri = text.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/device\/verify[^\s]*/)?.[0];

@@ -57,6 +57,10 @@ for (let i = 0; ; i++) {
 }
 
 const userData = join(root, 'user-data');
+// A leftover from a relay setup VS Code closed mid-way: the extension must remove it at startup.
+const leftover = join(userData, 'User', 'globalStorage', 'icebear-py.quotapool', 'wrangler', '4.168.0', 'node_modules');
+await mkdir(leftover, { recursive: true });
+await writeFile(join(leftover, 'big.bin'), Buffer.alloc(1024));
 const out = join(root, 'results.json');
 const env = { ...process.env, QUOTAPOOL_TEST: '1', QUOTAPOOL_TEST_MOCK: '1', QUOTAPOOL_TEST_RELAY: RELAY, QUOTAPOOL_TEST_OUT: out, QUOTAPOOL_TEST_STORAGE: userData };
 for (const k of Object.keys(env)) if (k.startsWith('VSCODE_') || k === 'ELECTRON_RUN_AS_NODE') delete env[k];

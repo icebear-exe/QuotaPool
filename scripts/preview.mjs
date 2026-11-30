@@ -27,9 +27,12 @@ for (let i = 0; ; i++) {
   if (i > 120) throw new Error('relay did not start');
   await new Promise((r) => setTimeout(r, 500));
 }
-const agentArgs = ['dist/agent.mjs', 'share', '--relay', RELAY, '--minutes', '60', '--budget', '2', '--invite-file', inviteFile, '--name', 'Rahul'];
+// PREVIEW_SHARE=20 previews a share of the 5-hour limit (each mock task uses 3%) instead of $2.
+const share = process.env.PREVIEW_SHARE;
+const agentArgs = ['dist/agent.mjs', 'share', '--relay', RELAY, '--minutes', '60', ...(share ? ['--share', share] : ['--budget', '2']), '--invite-file', inviteFile, '--name', 'Rahul'];
 if (process.env.PREVIEW_REAL !== '1') agentArgs.push('--mock');
-procs.push(spawn('node', agentArgs, { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, CLS_MOCK_COST: process.env.CLS_MOCK_COST || '0.35', CLS_MOCK_MODELS: '1' } }));
+const mockPlan = share ? { CLS_MOCK_PLAN: process.env.CLS_MOCK_PLAN || '30', CLS_MOCK_PLAN_STEP: process.env.CLS_MOCK_PLAN_STEP || '3' } : {};
+procs.push(spawn('node', agentArgs, { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, ...mockPlan, CLS_MOCK_COST: process.env.CLS_MOCK_COST || '0.35', CLS_MOCK_MODELS: '1' } }));
 
 const demo = zipSync({
   'README.md': strToU8('# Demo project\n'),

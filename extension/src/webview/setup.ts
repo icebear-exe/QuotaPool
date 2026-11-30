@@ -1,5 +1,6 @@
 // Webview for the one-time relay setup: create one on Cloudflare, or enter a URL.
 
+import { follow } from './follow';
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 
@@ -18,6 +19,7 @@ const createError = $('createError');
 const actionBtn = $<HTMLButtonElement>('action');
 const backBtn = $<HTMLButtonElement>('back');
 const logEl = $('log');
+follow(logEl);
 const nameIn = $<HTMLInputElement>('name');
 let savedName = '';
 /** Saved as you type (after a short pause) and whenever you leave the field. */
@@ -89,6 +91,15 @@ tokenForm.addEventListener('submit', (e) => {
   vscode.postMessage({ type: 'useToken', token: tokenIn.value });
 });
 
+/** Pre-fill (and point at) the URL to connect to, e.g. the relay from an invite. */
+function suggestUrl(url: string): void {
+  show('choices');
+  urlIn.value = url;
+  urlForm.classList.add('suggested');
+  urlIn.focus();
+  urlIn.select();
+}
+
 function show(which: 'choices' | 'progress' | 'done'): void {
   choices.hidden = which !== 'choices';
   progress.hidden = which !== 'progress';
@@ -130,10 +141,12 @@ window.addEventListener('message', (e) => {
         currentEl.hidden = false;
         urlIn.value = m.current;
       }
+      if (m.suggest) suggestUrl(m.suggest);
       break;
     case 'reason':
       reasonEl.textContent = m.text;
       reasonEl.hidden = false;
+      if (m.suggest) suggestUrl(m.suggest);
       break;
     case 'urlResult':
       useUrlBtn.disabled = false;
@@ -170,7 +183,6 @@ window.addEventListener('message', (e) => {
     case 'log':
       logEl.textContent += `${m.text}\n`;
       if (logEl.textContent!.length > 40_000) logEl.textContent = logEl.textContent!.slice(-30_000);
-      logEl.scrollTop = logEl.scrollHeight;
       break;
     case 'createError': {
       const active = document.querySelector<HTMLLIElement>('.steps li.active');
@@ -202,6 +214,12 @@ window.addEventListener('message', (e) => {
   }
 });
 vscode.postMessage({ type: 'ready' });
+
+// "Buy me a chai" links: the extension opens the page.
+document.addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest?.('[data-support]')) vscode.postMessage({ type: 'support' });
+});
+
 
 createBtn.addEventListener('click', () => {
   saveName();

@@ -44,9 +44,11 @@
         </select>
       </label>
       <p id="formError" class="error" role="alert"></p>
-      <div class="row"><button id="start" type="submit">Start sharing</button><span id="progress" class="muted"></span></div>
+      <div class="row"><button id="start" type="submit" disabled>Start sharing</button><span id="progress" class="muted">Reading your Claude limits…</span></div>
     </form>
-    <p class="relay-line muted">Relay: <span id="relayHost">not set</span> · <button id="changeRelay" class="link text-link" type="button">Change</button></p>
+    <p class="relay-line muted">Relay: <span id="relayHost">not set</span> · <button id="changeRelay" class="link text-link" type="button">Change</button>
+      · <strong>the person you share with must use the same relay.</strong></p>
+    <p class="chai"><button class="link text-link chai-link" type="button" data-support>☕ Enjoying QuotaPool? Buy me a chai</button></p>
   </section>
 
   <section id="live" class="live" hidden>
@@ -55,10 +57,13 @@
       <p class="muted">Send this to the person privately. Anyone with it can join until the session ends.</p>
       <div class="invite"><code id="invite"></code><button id="copy">Copy invite</button></div>
       <p id="joinHint" class="muted">They paste it in VS Code: <em>QuotaPool: Join a shared Claude session</em>.</p>
+      <p class="relay-rule"><strong>They must use the same relay:</strong> <code id="inviteRelay"></code>
+        <button id="copyRelay" class="link text-link" type="button">Copy relay URL</button><br>
+        <span class="muted small">If theirs is different, they're told, and can switch to yours in one click.</span></p>
     </div>
     <div class="grid2">
       <div class="card usage" id="usage">
-        <h3>Allocation used</h3>
+        <h3>Your share, used so far</h3>
         <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
         <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
         <p id="usageLeft" class="usage-line"></p>

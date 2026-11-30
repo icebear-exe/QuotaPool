@@ -478,3 +478,19 @@ button.link.text-link { font-family: inherit; font-size: inherit; }
 .login-box .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .login-box input { width: 100%; box-sizing: border-box; }
 .token-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* The one rule people miss: both sides need the same relay URL. */
+.relay-rule { margin: 8px 0 0; padding: 8px 12px; border-radius: 6px; border-left: 3px solid var(--vscode-editorWarning-foreground, #cca700); background: var(--vscode-textBlockQuote-background, rgba(128,128,128,.12)); color: var(--vscode-foreground); }
+.relay-rule strong { font-weight: 700; }
+.choice.suggested { outline: 2px solid var(--vscode-focusBorder); }
+.relay-mismatch { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100); background: var(--vscode-inputValidation-errorBackground, rgba(190,17,0,.12)); }
+.relay-mismatch code { word-break: break-all; }
+.relay-mismatch ol { margin: 6px 0 0; padding-left: 18px; }
+
+/* "Click again to end": the armed state of a two-step button. */
+button.armed { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); border-color: var(--vscode-inputValidation-errorBorder, #be1100); color: var(--vscode-foreground); }
+
+/* Tip jar link: quiet, at the bottom of a page. */
+.chai { margin: 12px 0 0; font-size: 12px; }
+.chai-link { color: var(--muted) !important; }
+.chai-link:hover { color: var(--vscode-textLink-foreground) !important; }

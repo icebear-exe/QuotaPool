@@ -28,6 +28,7 @@
     </div>
   </div>
   <div class="row"><button id="joinBtn">Join session</button></div>
+  <p class="chai"><button class="link text-link chai-link" type="button" data-support>☕ Enjoying QuotaPool? Buy me a chai</button></p>
 </section>
 <div class="layout" id="layout" hidden>
   <main class="chat">
@@ -36,7 +37,7 @@
       <textarea id="input" rows="3" placeholder="Waiting for the sharer's machine…" disabled></textarea>
       <div class="actions">
         <span id="hint" class="muted"></span>
-        <label class="model-pick" title="Cheaper models make the sharer's allocation last longer">
+        <label class="model-pick" title="Cheaper models (e.g. Sonnet) make the shared limit last longer">
           <span class="sr-only">Model</span>
           <select id="model" disabled aria-label="Model"><option value="">Model: default</option></select>
         </label>
@@ -47,7 +48,7 @@
   </main>
   <aside class="side">
     <section class="usage" id="usage">
-      <h3 id="usageTitle">Sharer's allocation</h3>
+      <h3 id="usageTitle">The sharer's limit, shared with you</h3>
       <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
       <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
       <p id="usageLeft" class="usage-line">Waiting for the sharer…</p>
