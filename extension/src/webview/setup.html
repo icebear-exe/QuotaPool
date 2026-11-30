@@ -40,6 +40,8 @@
     <ol class="steps">
       <li data-step="node"><span class="step-icon"></span><span><strong>Check Node.js</strong><small></small></span>
       </li>
+      <li data-step="tool"><span class="step-icon"></span><span><strong>Get Cloudflare's
+            tool</strong><small></small></span></li>
       <li data-step="login"><span class="step-icon"></span><span><strong>Log in to
             Cloudflare</strong><small></small></span></li>
       <li data-step="deploy"><span class="step-icon"></span><span><strong>Deploy the
@@ -47,7 +49,32 @@
       <li data-step="live"><span class="step-icon"></span><span><strong>Wait for it to go
             live</strong><small></small></span></li>
     </ol>
+    <div id="loginBox" class="login-box" hidden>
+      <p>Click <strong>Allow</strong> on the Cloudflare page in your browser. This continues by itself.</p>
+      <div class="row">
+        <button id="openLogin">Open the Cloudflare page again</button>
+        <span id="loginTimer" class="muted small"></span>
+      </div>
+      <p id="codeLine" class="muted small">The page should show the code <code id="loginCode"></code>.</p>
+    </div>
+    <form id="tokenForm" class="login-box" hidden>
+      <p><strong>Log in with an API token</strong></p>
+      <ol class="muted small token-steps">
+        <li><button id="openTokenPage" class="link text-link" type="button">Open Cloudflare's token page</button>
+          (it's pre-filled; if not, pick the <em>Edit Cloudflare Workers</em> template).</li>
+        <li>Click <em>Continue to summary</em>, then <em>Create Token</em>, and copy it.</li>
+        <li>Paste it here. It's used only for this setup and isn't saved.</li>
+      </ol>
+      <input id="token" type="password" placeholder="Cloudflare API token" autocomplete="off" spellcheck="false">
+      <p id="tokenError" class="error" role="alert"></p>
+      <div class="row">
+        <button id="useToken" type="submit">Use this token</button>
+        <button id="hideToken" class="secondary" type="button">Back to browser login</button>
+      </div>
+    </form>
     <p id="createError" class="error" role="alert"></p>
+    <p id="tokenHint" class="muted small" hidden>Browser login keeps failing?
+      <button id="showToken" class="link text-link" type="button">Use an API token instead</button>.</p>
     <div class="row">
       <button id="action" hidden></button>
       <button id="back" class="secondary">Back</button>

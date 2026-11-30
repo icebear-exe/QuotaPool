@@ -28,6 +28,7 @@
     "relay:deploy": "cd relay && wrangler deploy",
     "agent": "node dist/agent.mjs",
     "test:e2e": "node scripts/e2e.mjs",
+    "test:relay-setup": "node scripts/build.mjs && node dist/relay-setup-test.mjs",
     "package": "node scripts/build.mjs && cd extension && vsce package --no-dependencies -o ../quotapool.vsix",
     "publish:marketplace": "node scripts/build.mjs && cd extension && vsce publish --no-dependencies",
     "publish:openvsx": "npm run package && npx --yes ovsx publish quotapool.vsix",

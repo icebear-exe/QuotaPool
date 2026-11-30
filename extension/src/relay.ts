@@ -3,20 +3,15 @@
 // Sessions are separate: each one is created on this relay when someone shares.
 
 import * as vscode from 'vscode';
-import { ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { normalizeRelayUrl } from '../../agent/src/session';
 import { cleanName } from '../../shared/protocol';
+import { createRelay, SetupError, TOKEN_PAGE } from './cloudflare';
 import { ensureSdk, sdkFile } from './sdk';
 
-const WRANGLER = 'wrangler@4.168.0';
-const WORKER_NAME = 'quotapool-relay';
 const WELCOMED_KEY = 'quotapool.welcomed';
-const NODE_DOWNLOAD = 'https://nodejs.org/en/download';
 
 /** Your display name, shown to the people you share with ('' = none). */
 export function myName(): string {
@@ -165,21 +160,18 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
     });
 }
 
-class SetupError extends Error {
-  constructor(
-    message: string,
-    readonly action?: { label: string; url?: string; retry?: boolean },
-  ) {
-    super(message);
-  }
-}
+
+/** A relay that was deployed but wasn't reachable yet; Try again checks it first. */
+const PENDING_KEY = 'quotapool.pendingRelay';
 
 class RelaySetupPanel {
   private panel: vscode.WebviewPanel;
-  private procs = new Set<ChildProcess>();
-  private busy = false;
+  private abort: AbortController | null = null;
+  private running: Promise<void> | null = null;
   private disposed = false;
   private result: string | undefined;
+  /** Set when the user chose "Use an API token instead"; kept only while the panel is open. */
+  private apiToken: string | undefined;
 
   constructor(
     private ctx: vscode.ExtensionContext,
@@ -195,7 +187,7 @@ class RelaySetupPanel {
     this.panel.webview.onDidReceiveMessage((m) => void this.onMessage(m));
     this.panel.onDidDispose(() => {
       this.disposed = true;
-      for (const p of this.procs) p.kill();
+      this.abort?.abort();
       panel = null;
       settle(this.result ?? (configuredRelay() || undefined));
     });
@@ -207,13 +199,13 @@ class RelaySetupPanel {
   }
 
   private post(m: unknown): void {
-    void this.panel.webview.postMessage(m);
+    if (!this.disposed) void this.panel.webview.postMessage(m);
   }
 
   private async onMessage(m: { type: string; [k: string]: any }): Promise<void> {
     switch (m.type) {
       case 'ready':
-        this.post({ type: 'init', current: configuredRelay(), reason: this.reason, platform: process.platform, name: myName() });
+        this.post({ type: 'init', current: configuredRelay(), reason: this.reason, platform: process.platform, name: myName(), tokenPage: TOKEN_PAGE });
         break;
       case 'setName':
         await saveName(String(m.name ?? ''));
@@ -221,30 +213,36 @@ class RelaySetupPanel {
       case 'useUrl': {
         const url = normalizeRelayUrl(String(m.url ?? ''));
         if (!url) return this.post({ type: 'urlResult', ok: false, message: 'Enter the relay URL.' });
-        const r = await checkRelay(url);
+        // One retry: a pasted URL on a flaky network shouldn't fail on the first hiccup.
+        let r = await checkRelay(url);
+        if (!r.ok && /reachable/.test(r.message)) r = await checkRelay(url, 12_000);
         if (r.ok) await this.finish(url, false);
         else this.post({ type: 'urlResult', ok: false, message: r.message });
         break;
       }
       case 'create':
-        if (this.busy) return;
-        this.busy = true;
-        try {
-          const url = await this.create();
-          await this.finish(url, true);
-        } catch (e) {
-          const err = e as SetupError;
-          this.post({ type: 'createError', message: err.message, action: err.action });
-        } finally {
-          this.busy = false;
-        }
+        await this.startCreate();
+        break;
+      case 'useToken': {
+        const token = String(m.token ?? '').trim();
+        if (!/^[A-Za-z0-9_-]{30,}$/.test(token)) return this.post({ type: 'tokenResult', ok: false, message: "That doesn't look like a Cloudflare API token." });
+        this.apiToken = token;
+        this.post({ type: 'tokenResult', ok: true });
+        await this.startCreate();
+        break;
+      }
+      case 'useBrowser':
+        this.apiToken = undefined;
+        await this.startCreate();
         break;
       case 'cancel':
-        for (const p of this.procs) p.kill();
+        this.abort?.abort();
         break;
-      case 'openUrl':
-        await vscode.env.openExternal(vscode.Uri.parse(String(m.url)));
+      case 'openUrl': {
+        const url = String(m.url);
+        if (/^https:\/\//.test(url)) await vscode.env.openExternal(vscode.Uri.parse(url, true));
         break;
+      }
       case 'copy':
         await vscode.env.clipboard.writeText(String(m.text ?? ''));
         break;
@@ -254,8 +252,71 @@ class RelaySetupPanel {
     }
   }
 
+  /** Starts creating; a running attempt (e.g. waiting for the login) is stopped first. */
+  private async startCreate(): Promise<void> {
+    if (this.running) {
+      this.abort?.abort();
+      await this.running.catch(() => {});
+    }
+    const ac = new AbortController();
+    this.abort = ac;
+    this.post({ type: 'createStarted', token: !!this.apiToken });
+    this.running = this.create(ac.signal)
+      .then(
+        (url) => this.finish(url, true),
+        (e) => {
+          const err = e as SetupError;
+          if (ac.signal.aborted || err.kind === 'cancelled') return;
+          this.post({ type: 'createError', message: err.message, action: err.action });
+        },
+      )
+      .finally(() => {
+        if (this.abort === ac) {
+          this.abort = null;
+          this.running = null;
+        }
+      });
+    await this.running;
+  }
+
+  private async create(signal: AbortSignal): Promise<string> {
+    const isLive = async (url: string) => (await checkRelay(url, 5000)).ok;
+    // Deployed last time but wasn't reachable yet: often it is by now.
+    const pending = this.ctx.globalState.get<string>(PENDING_KEY);
+    if (pending && (await isLive(pending))) {
+      for (const s of ['node', 'tool', 'login', 'deploy'] as const) this.step(s, 'done');
+      this.step('live', 'done', relayHost(pending));
+      return pending;
+    }
+    const url = await createRelay({
+      storageDir: this.ctx.globalStorageUri.fsPath,
+      workerJs: join(this.ctx.extensionUri.fsPath, 'dist', 'relay', 'worker.js'),
+      apiToken: this.apiToken,
+      signal,
+      isLive: async (u) => {
+        await this.ctx.globalState.update(PENDING_KEY, u);
+        return isLive(u);
+      },
+      hooks: {
+        step: (id, state, text) => this.step(id, state, text),
+        log: (line) => this.post({ type: 'log', text: line }),
+        loginCode: (info) => this.post({ type: 'loginCode', info }),
+        openUrl: (url) => void vscode.env.openExternal(vscode.Uri.parse(url, true)),
+        pickAccount: async (accounts) =>
+          (
+            await vscode.window.showQuickPick(
+              accounts.map((a) => ({ label: a.name, description: a.id, a })),
+              { title: 'Which Cloudflare account should host the relay?', ignoreFocusOut: true },
+            )
+          )?.a,
+      },
+    });
+    return normalizeRelayUrl(url);
+  }
+
   private async finish(url: string, created: boolean): Promise<void> {
     await saveRelay(url);
+    await this.ctx.globalState.update(PENDING_KEY, undefined);
     this.result = url;
     refreshStatus();
     this.post({ type: 'done', url, created });
@@ -263,7 +324,7 @@ class RelaySetupPanel {
     // Sharing needs the Claude Agent SDK: fetch it now so the first Share is instant.
     if (!sdkFile(this.ctx)) {
       this.post({ type: 'sdk', state: 'busy', text: 'Getting the Claude Agent SDK from npm (one time, a few seconds)…' });
-      ensureSdk(this.ctx, (m) => this.log(m)).then(
+      ensureSdk(this.ctx, (m) => this.post({ type: 'log', text: m })).then(
         () => this.post({ type: 'sdk', state: 'ready', text: 'Ready to share.' }),
         (e: Error) => this.post({ type: 'sdk', state: 'error', text: `${e.message} It will be tried again when you share.` }),
       );
@@ -272,120 +333,6 @@ class RelaySetupPanel {
 
   private step(id: string, state: 'active' | 'done' | 'error', text?: string): void {
     this.post({ type: 'step', id, state, text });
-  }
-
-  private log(text: string): void {
-    this.post({ type: 'log', text });
-  }
-
-  /** Create a relay on the user's own Cloudflare account. */
-  private async create(): Promise<string> {
-    // 1. Node.js (needed to run Cloudflare's tool, wrangler).
-    this.step('node', 'active');
-    const node = await findNpx();
-    if (!node)
-      throw new SetupError("Node.js is needed to create a relay. Install it (the LTS version), then click Try again.", {
-        label: 'Download Node.js',
-        url: NODE_DOWNLOAD,
-      });
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${dirname(node.npx)}${delimiter}${process.env.PATH ?? ''}`, WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1' };
-    const major = Number((await this.run(node.npx.replace(/npx(\.cmd)?$/i, process.platform === 'win32' ? 'node.exe' : 'node'), ['--version'], env, { quiet: true }).catch(() => ({ out: 'v0' }))).out.trim().replace(/^v/, '').split('.')[0]);
-    if (major && major < 20)
-      throw new SetupError(`Your Node.js is version ${major}; Cloudflare's tool needs 20 or newer. Update it, then click Try again.`, {
-        label: 'Download Node.js',
-        url: NODE_DOWNLOAD,
-      });
-    this.step('node', 'done');
-
-    // 2. Cloudflare login (the browser opens; the user clicks Allow).
-    const dir = vscode.Uri.joinPath(this.ctx.globalStorageUri, 'relay').fsPath;
-    await mkdir(dir, { recursive: true });
-    const wrangler = (args: string[], quiet = false) => this.run(node.npx, ['--yes', WRANGLER, ...args], env, { cwd: dir, quiet });
-    this.step('login', 'active', 'Getting Cloudflare\'s tool ready (first time only, about a minute)…');
-    let me = await whoami(wrangler);
-    if (!me?.loggedIn) {
-      this.step('login', 'active', 'A Cloudflare page opened in your browser. Log in (or sign up free) and click Allow.');
-      await wrangler(['login']).catch(() => {
-        throw new SetupError('Cloudflare login did not finish. Click Try again to open it again.', { label: 'Try again', retry: true });
-      });
-      me = await whoami(wrangler);
-      if (!me?.loggedIn) throw new SetupError('Cloudflare login did not finish. Click Try again to open it again.', { label: 'Try again', retry: true });
-    }
-    let account = me.accounts[0];
-    if (me.accounts.length > 1) {
-      const pick = await vscode.window.showQuickPick(
-        me.accounts.map((a) => ({ label: a.name, description: a.id, a })),
-        { title: 'Which Cloudflare account should host the relay?', ignoreFocusOut: true },
-      );
-      if (!pick) throw new SetupError('Pick a Cloudflare account to continue.', { label: 'Try again', retry: true });
-      account = pick.a;
-    }
-    if (!account) throw new SetupError('Your Cloudflare login has no account to deploy to.', { label: 'Open Cloudflare', url: 'https://dash.cloudflare.com/' });
-    env.CLOUDFLARE_ACCOUNT_ID = account.id;
-    this.step('login', 'done', me.email ? `Logged in as ${me.email}` : undefined);
-
-    // 3. Deploy the relay that ships inside this extension.
-    this.step('deploy', 'active');
-    await copyFile(join(this.ctx.extensionUri.fsPath, 'dist', 'relay', 'worker.js'), join(dir, 'worker.js'));
-    await writeFile(join(dir, 'wrangler.toml'), RELAY_TOML);
-    let out: string;
-    try {
-      out = (await wrangler(['deploy'])).out;
-    } catch (e) {
-      const text = (e as Error).message;
-      if (/workers\.dev subdomain/i.test(text)) {
-        const url = `https://dash.cloudflare.com/${account.id}/workers/onboarding`;
-        void vscode.env.openExternal(vscode.Uri.parse(url));
-        throw new SetupError(
-          'Cloudflare needs a free workers.dev name for your account (one time only). Pick any name on the page that just opened, then click Continue.',
-          { label: 'Continue', retry: true },
-        );
-      }
-      throw new SetupError(`Deploying the relay failed: ${lastLines(text)}`, { label: 'Try again', retry: true });
-    }
-    const url = out.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
-    if (!url) throw new SetupError("The relay was deployed, but its address wasn't in Cloudflare's reply. Click Try again.", { label: 'Try again', retry: true });
-    this.step('deploy', 'done', relayHost(url));
-
-    // 4. A new address takes a moment to get its certificate.
-    this.step('live', 'active', 'Cloudflare is getting your relay ready. This usually takes under 2 minutes.');
-    const until = Date.now() + 6 * 60_000;
-    while (!(await checkRelay(url, 5000)).ok) {
-      if (this.disposed) throw new SetupError('Closed.');
-      if (Date.now() > until)
-        throw new SetupError('Your relay is deployed but not reachable yet. Wait a few minutes, then click Try again (it will be quick).', {
-          label: 'Try again',
-          retry: true,
-        });
-      await new Promise((r) => setTimeout(r, 4000));
-    }
-    this.step('live', 'done');
-    return normalizeRelayUrl(url);
-  }
-
-  /** Runs a command, streaming its output to the details log. Rejects with the output on failure. */
-  private run(cmd: string, args: string[], env: NodeJS.ProcessEnv, o: { cwd?: string; quiet?: boolean } = {}): Promise<{ out: string }> {
-    return new Promise((resolve, reject) => {
-      const p = spawn(cmd, args, { cwd: o.cwd, env, shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-      this.procs.add(p);
-      let out = '';
-      const onData = (b: Buffer) => {
-        const s = b.toString();
-        out += s;
-        if (!o.quiet) for (const line of s.split(/\r?\n/)) if (line.trim()) this.log(stripAnsi(line));
-      };
-      p.stdout.on('data', onData);
-      p.stderr.on('data', onData);
-      p.on('error', (e) => {
-        this.procs.delete(p);
-        reject(new Error(`${e.message}\n${out}`));
-      });
-      p.on('close', (code) => {
-        this.procs.delete(p);
-        if (code === 0) resolve({ out });
-        else reject(new Error(out || `exited with code ${code}`));
-      });
-    });
   }
 
   private html(dist: vscode.Uri): string {
@@ -403,97 +350,4 @@ ${readFileSync(join(dist.fsPath, 'setup.html'), 'utf8')}
 <script nonce="${nonce}" src="${script}"></script>
 </body></html>`;
   }
-}
-
-const RELAY_TOML = `# Created by the QuotaPool extension.
-name = "${WORKER_NAME}"
-main = "worker.js"
-compatibility_date = "2025-11-01"
-# No limits: it's your relay. Limits set later in the Cloudflare dashboard are kept.
-keep_vars = true
-
-[[durable_objects.bindings]]
-name = "ROOMS"
-class_name = "Room"
-
-[[durable_objects.bindings]]
-name = "LIMITS"
-class_name = "Limits"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["Room"]
-
-[[migrations]]
-tag = "v2"
-new_sqlite_classes = ["Limits"]
-`;
-
-interface WhoAmI {
-  loggedIn: boolean;
-  email?: string;
-  accounts: { id: string; name: string }[];
-}
-
-async function whoami(wrangler: (args: string[], quiet?: boolean) => Promise<{ out: string }>): Promise<WhoAmI | null> {
-  // Exits non-zero when not logged in; the JSON is printed either way.
-  const out = await wrangler(['whoami', '--json'], true).then(
-    (r) => r.out,
-    (e: Error) => e.message,
-  );
-  const start = out.indexOf('{');
-  if (start < 0) return { loggedIn: false, accounts: [] };
-  try {
-    const j = JSON.parse(out.slice(start, out.lastIndexOf('}') + 1)) as WhoAmI;
-    return { loggedIn: !!j.loggedIn, email: j.email, accounts: (j.accounts ?? []).map((a) => ({ id: a.id, name: a.name })) };
-  } catch {
-    return { loggedIn: false, accounts: [] };
-  }
-}
-
-/** Finds npx even when VS Code was started from the Dock (without the shell's PATH). */
-async function findNpx(): Promise<{ npx: string } | null> {
-  const win = process.platform === 'win32';
-  const which = (cmd: string, args: string[]) =>
-    new Promise<string>((resolve) =>
-      execFile(cmd, args, { timeout: 8000 }, (err, stdout) => resolve(err ? '' : String(stdout))),
-    );
-  if (win) {
-    const found = (await which('where', ['npx.cmd'])).split(/\r?\n/)[0].trim();
-    if (found) return { npx: found };
-    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], join(process.env.APPDATA ?? '', 'npm')]) {
-      const c = base && join(base, base.endsWith('npm') ? '' : 'nodejs', 'npx.cmd');
-      if (c && existsSync(c)) return { npx: c };
-    }
-    return null;
-  }
-  const direct = (await which('/usr/bin/which', ['npx'])).trim();
-  if (direct) return { npx: direct };
-  // The login shell knows about Homebrew, nvm, volta, fnm, ...
-  const shell = process.env.SHELL || '/bin/zsh';
-  const viaShell = (await which(shell, ['-ilc', 'command -v npx']))
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .reverse()
-    .find((l) => l.startsWith('/') && l.endsWith('/npx'));
-  if (viaShell && existsSync(viaShell)) return { npx: viaShell };
-  const home = homedir();
-  const candidates = ['/opt/homebrew/bin/npx', '/usr/local/bin/npx', join(home, '.volta', 'bin', 'npx')];
-  const nvm = join(home, '.nvm', 'versions', 'node');
-  if (existsSync(nvm)) {
-    const versions = readdirSync(nvm).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    for (const v of versions) candidates.push(join(nvm, v, 'bin', 'npx'));
-  }
-  const c = candidates.find((x) => existsSync(x));
-  return c ? { npx: c } : null;
-}
-
-const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
-
-function lastLines(text: string): string {
-  const lines = stripAnsi(text)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !/^npm (notice|warn)/i.test(l));
-  return lines.slice(-3).join(' ').slice(0, 400) || 'unknown error';
 }

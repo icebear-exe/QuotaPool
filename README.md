@@ -41,8 +41,15 @@ npm run build
 
 Both people connect through the same relay. The extension sets it up the first time it
 opens: **Create my relay** deploys it to your own Cloudflare account (it needs Node.js,
-then you log in to Cloudflare once in the browser), or **Already have a relay URL?** uses
-one someone gave you. Change it later with **QuotaPool: Set up or change relay**.
+then you approve a short code on a Cloudflare page once), or **Already have a relay URL?**
+uses one someone gave you.
+
+How "Create my relay" stays reliable (`extension/src/cloudflare.ts`): Cloudflare's tool
+(wrangler) is installed once into VS Code's storage; login uses Cloudflare's device flow
+(a code on dash.cloudflare.com, no localhost callback, so it also works over SSH, WSL and
+in containers), with an API token as a fallback; network errors are retried with backoff,
+an expired code is replaced, an expired saved login is renewed, and a new account's
+workers.dev name is picked up as soon as it exists. Change it later with **QuotaPool: Set up or change relay**.
 
 By hand:
 
@@ -194,6 +201,8 @@ npm run typecheck
 npm run test:e2e
 E2E_REAL=1 npm run test:e2e
 npm run test:vscode
+npm run test:relay-setup
+REAL=1 npm run test:relay-setup
 node scripts/preview.mjs
 npm run package
 ```
@@ -207,6 +216,11 @@ npm run package
   shares, joins, runs a task, checks the change is applied and can be undone, then ends
   the session. It also downloads the Agent SDK from npm and reads your plan limits.
   Test-only hooks exist only while `QUOTAPOOL_TEST` is set.
+- `test:relay-setup` runs "Create my relay" against a fake wrangler: network retries, an
+  expired code, a declined login, a missing workers.dev name, an expired saved login,
+  Cancel, and a relay that never answers. `REAL=1` also installs the real wrangler and
+  starts a real Cloudflare device login; `DEPLOY=1` deploys a throwaway relay with your
+  wrangler login, checks it, and deletes it.
 - `scripts/preview.mjs` serves the webview UI in a browser on port 5299, with a mock agent.
 - `npm run package` rebuilds `quotapool.vsix`.
 

@@ -36,6 +36,58 @@ nameIn.addEventListener('input', () => {
 nameIn.addEventListener('change', saveName);
 let action: { label: string; url?: string; retry?: boolean } | undefined;
 let doneUrl = '';
+let tokenPage = '';
+let usingToken = false;
+
+// Login code (Cloudflare's device login) and the API-token fallback.
+const loginBox = $('loginBox');
+const tokenForm = $<HTMLFormElement>('tokenForm');
+const tokenIn = $<HTMLInputElement>('token');
+const tokenError = $('tokenError');
+const useTokenBtn = $<HTMLButtonElement>('useToken');
+let login: { url: string; code: string; expiresAt: number } | null = null;
+let loginTick: ReturnType<typeof setInterval> | null = null;
+function showLogin(info: typeof login): void {
+  login = info;
+  loginBox.hidden = !info || !tokenForm.hidden;
+  if (loginTick) clearInterval(loginTick);
+  loginTick = null;
+  if (!info) return;
+  $('loginCode').textContent = info.code;
+  $('codeLine').hidden = !info.code;
+  const tick = () => {
+    const s = Math.max(0, Math.round((info.expiresAt - Date.now()) / 1000));
+    $('loginTimer').textContent = s ? `Waiting · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left` : 'Opening a fresh page…';
+  };
+  tick();
+  loginTick = setInterval(tick, 1000);
+}
+function showTokenForm(on: boolean): void {
+  tokenForm.hidden = !on;
+  loginBox.hidden = on || !login;
+  if (on) tokenIn.focus();
+}
+$('openLogin').addEventListener('click', () => login && vscode.postMessage({ type: 'openUrl', url: login.url }));
+$('showToken').addEventListener('click', () => {
+  $('tokenHint').hidden = true;
+  showTokenForm(true);
+});
+$('openTokenPage').addEventListener('click', () => vscode.postMessage({ type: 'openUrl', url: tokenPage }));
+$('hideToken').addEventListener('click', () => {
+  showTokenForm(false);
+  // Switching back after a token was used: start over with the browser login.
+  if (usingToken) {
+    resetSteps();
+    vscode.postMessage({ type: 'useBrowser' });
+  }
+});
+tokenIn.addEventListener('input', () => (tokenError.textContent = ''));
+tokenForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  tokenError.textContent = '';
+  useTokenBtn.disabled = true;
+  vscode.postMessage({ type: 'useToken', token: tokenIn.value });
+});
 
 function show(which: 'choices' | 'progress' | 'done'): void {
   choices.hidden = which !== 'choices';
@@ -51,6 +103,8 @@ function resetSteps(): void {
   createError.textContent = '';
   actionBtn.hidden = true;
   logEl.textContent = '';
+  $('tokenHint').hidden = true;
+  showLogin(null);
 }
 
 function startCreate(): void {
@@ -64,6 +118,7 @@ window.addEventListener('message', (e) => {
   const m = e.data as { type: string; [k: string]: any };
   switch (m.type) {
     case 'init':
+      tokenPage = m.tokenPage || '';
       savedName = m.name || '';
       nameIn.value = savedName;
       if (m.reason) {
@@ -93,6 +148,25 @@ window.addEventListener('message', (e) => {
       else if (m.state === 'done') li.querySelector('small')!.textContent = '';
       break;
     }
+    case 'createStarted':
+      usingToken = !!m.token;
+      $('tokenHint').hidden = true;
+      createError.textContent = '';
+      actionBtn.hidden = true;
+      backBtn.textContent = 'Cancel';
+      show('progress');
+      break;
+    case 'loginCode':
+      showLogin(m.info);
+      break;
+    case 'tokenResult':
+      useTokenBtn.disabled = false;
+      if (m.ok) {
+        tokenIn.value = '';
+        tokenForm.hidden = true;
+        resetSteps();
+      } else tokenError.textContent = m.message;
+      break;
     case 'log':
       logEl.textContent += `${m.text}\n`;
       if (logEl.textContent!.length > 40_000) logEl.textContent = logEl.textContent!.slice(-30_000);
@@ -101,7 +175,10 @@ window.addEventListener('message', (e) => {
     case 'createError': {
       const active = document.querySelector<HTMLLIElement>('.steps li.active');
       if (active) active.className = 'error';
+      // The token is only a fallback for when the browser login doesn't work.
+      $('tokenHint').hidden = active?.dataset.step !== 'login' || usingToken;
       createError.textContent = m.message;
+      showLogin(null);
       action = m.action;
       actionBtn.hidden = !action;
       actionBtn.textContent = action?.label ?? '';
@@ -151,6 +228,8 @@ actionBtn.addEventListener('click', () => {
 });
 backBtn.addEventListener('click', () => {
   vscode.postMessage({ type: 'cancel' });
+  showLogin(null);
+  showTokenForm(false);
   show('choices');
 });
 $('copyUrl').addEventListener('click', () => {

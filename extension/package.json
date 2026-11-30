@@ -2,7 +2,7 @@
   "name": "quotapool",
   "displayName": "QuotaPool",
   "description": "Out of Claude Code usage? Borrow a teammate's. QuotaPool lets someone share part of their Claude Code limit with you from VS Code: Claude works on a sandboxed copy of your project on their machine, and its changes land in yours.",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "publisher": "icebear-py",
   "license": "MIT",
   "icon": "icon.png",
