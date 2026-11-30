@@ -1,0 +1,7 @@
+node_modules/
+dist/
+extension/dist/
+relay/.dev.vars
+relay/.wrangler/
+*.vsix
+.DS_Store

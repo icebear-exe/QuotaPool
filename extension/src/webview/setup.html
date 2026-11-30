@@ -1,0 +1,74 @@
+<div class="setup">
+  <header class="setup-head">
+    <h2>Connect QuotaPool to a relay</h2>
+    <p id="reason" class="setup-reason" hidden></p>
+    <p id="current" class="muted" hidden></p>
+    <details class="explain">
+      <summary>What's a relay?</summary>
+      <p>
+        Your computer and the other person's can't reach each other directly over the internet, so both connect to a
+        small meeting point that passes messages between them. That's the relay. Everything is locked before it leaves
+        your computer, so the relay only ever sees scrambled data. You both need to use the same relay.
+      </p>
+    </details>
+  </header>
+
+  <label class="name-field">
+    <span>Your name <span class="muted">(optional)</span></span>
+    <input id="name" type="text" maxlength="32" placeholder="e.g. Rahul" autocomplete="nickname" spellcheck="false">
+    <small class="muted">Shown to the people you share with: “Rahul asked…”, “You used 20% of Rahul's limit”.</small>
+  </label>
+
+  <section id="choices" class="choices">
+    <div class="choice card">
+      <h3>Create my own relay</h3>
+      <p class="muted">Free on your Cloudflare account. Takes about 2 minutes. You log in to Cloudflare once in your
+        browser; the rest is automatic. Everything stays on your own server.</p>
+      <button id="create">Create my relay</button>
+    </div>
+    <form id="urlForm" class="choice card">
+      <h3>Already have a relay URL?</h3>
+      <p class="muted">Paste the URL someone gave you, or one you set up before.</p>
+      <input id="url" type="url" placeholder="https://…workers.dev" autocomplete="off" spellcheck="false">
+      <p id="urlError" class="error" role="alert"></p>
+      <button id="useUrl" type="submit">Connect</button>
+    </form>
+  </section>
+
+  <section id="progress" class="card" hidden>
+    <h3>Creating your relay</h3>
+    <ol class="steps">
+      <li data-step="node"><span class="step-icon"></span><span><strong>Check Node.js</strong><small></small></span>
+      </li>
+      <li data-step="login"><span class="step-icon"></span><span><strong>Log in to
+            Cloudflare</strong><small></small></span></li>
+      <li data-step="deploy"><span class="step-icon"></span><span><strong>Deploy the
+            relay</strong><small></small></span></li>
+      <li data-step="live"><span class="step-icon"></span><span><strong>Wait for it to go
+            live</strong><small></small></span></li>
+    </ol>
+    <p id="createError" class="error" role="alert"></p>
+    <div class="row">
+      <button id="action" hidden></button>
+      <button id="back" class="secondary">Back</button>
+    </div>
+    <details class="log-details">
+      <summary>Details</summary>
+      <pre id="log" class="setup-log"></pre>
+    </details>
+  </section>
+
+  <section id="done" class="card" hidden>
+    <h3><span class="tick">✓</span> <span id="doneTitle">Your relay is ready</span></h3>
+    <div class="invite"><code id="doneUrl"></code><button id="copyUrl">Copy</button></div>
+    <p class="muted">
+      Send this URL to the people you'll share with. They paste it under <em>Already have a relay URL?</em> the first
+      time
+      they open QuotaPool. You only do this once.
+    </p>
+    <p id="sdkStatus" class="muted small" hidden></p>
+    <div class="row">
+      <button id="close">Done</button>
+    </div>
+  </section>
+</div>

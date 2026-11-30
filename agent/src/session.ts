@@ -1,0 +1,505 @@
+// The sharer's side of one session, independent of where it runs (CLI or VS Code).
+// It owns the workspace and Claude; the caller owns the network link and the UI.
+
+import {
+  Header,
+  Invite,
+  MODEL_CHOICES,
+  Message,
+  ModelChoice,
+  cleanName,
+  PlanLimits,
+  allocationRatio,
+  PROTOCOL_VERSION,
+  TokenCounts,
+  Usage,
+  b64urlEncode,
+  encodeInvite,
+  fmtTokens,
+  modelFamily,
+  totalTokens,
+} from '../../shared/protocol';
+import { CONCLUDE_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule } from './runner';
+import { Workspace, sweepStaleWorkspaces } from './workspace';
+
+export const WARN_AT = 0.8;
+
+export const DEFAULT_DOMAINS = [
+  'registry.npmjs.org',
+  'registry.yarnpkg.com',
+  'pypi.org',
+  'files.pythonhosted.org',
+  'github.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+];
+
+export interface RelaySession {
+  relay: string;
+  sid: string;
+  exp: number;
+  sharerToken: string;
+  key: string;
+  invite: string;
+}
+
+export class RelayError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/** One canonical form so the same relay always compares equal (scheme, host, no trailing slash). */
+export function normalizeRelayUrl(url: string): string {
+  let u = url.trim();
+  if (!u) return '';
+  if (!/^[a-z]+:\/\//i.test(u)) u = `https://${u}`;
+  try {
+    const p = new URL(u);
+    return `${p.protocol}//${p.host.toLowerCase()}${p.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return u.replace(/\/+$/, '');
+  }
+}
+
+/** Ask the relay for a new session and build the invite (the key never goes to the relay). */
+export async function createRelaySession(relayUrl: string, minutes: number, name?: string): Promise<RelaySession> {
+  const relay = normalizeRelayUrl(relayUrl);
+  let res: Response;
+  try {
+    res = await fetch(`${relay}/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ minutes }),
+    });
+  } catch (e) {
+    throw new RelayError(`Could not reach the relay at ${relay}: ${(e as Error).message}`, 0);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let message = '';
+    try {
+      message = (JSON.parse(text) as { message?: string }).message ?? '';
+    } catch {}
+    // 503 = the relay is full, 429 = too many sessions from this network.
+    throw new RelayError(message || `The relay refused to create a session (${res.status}): ${text.slice(0, 200)}`, res.status);
+  }
+  const s = (await res.json()) as { sid: string; exp: number; sharerToken: string; recipientToken: string };
+  const key = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+  const inv: Invite = { relay, sid: s.sid, token: s.recipientToken, key, exp: s.exp, ...(cleanName(name) ? { name: cleanName(name) } : {}) };
+  return { relay, sid: s.sid, exp: s.exp, sharerToken: s.sharerToken, key, invite: encodeInvite(inv) };
+}
+
+/** How often usage is refreshed while a task runs. */
+export const LIVE_USAGE_MS = Number(process.env.CLS_LIVE_MS) || 60_000;
+/** Plan usage can show up a little late; one more look this long after a task ends. */
+const LATE_PLAN_MS = 30_000;
+
+export interface SharerOptions {
+  exp: number;
+  budgetUsd: number; // 0 = no limit (ignored when planShare is set)
+  /**
+   * Share of the sharer's 5-hour Claude limit, in percentage points (e.g. 20).
+   * When set, the allocation is measured on the real plan usage instead of dollars.
+   */
+  planShare?: number;
+  /** The sharer's display name, shown to the recipient (optional). */
+  name?: string;
+  sandbox: boolean;
+  model?: string;
+  allowedDomains?: string[];
+  mock?: boolean;
+  claudePath?: string;
+  loadSdk: () => Promise<SdkModule>;
+  /** Approve a command when the sandbox is off. */
+  ask: (question: string) => Promise<boolean>;
+  log?: (...a: unknown[]) => void;
+}
+
+export interface SharerDeps {
+  /** Send a message to the recipient, in order. */
+  send: (h: Header, body?: Uint8Array) => Promise<void>;
+  /** A line for the sharer to read (terminal or panel). */
+  print: (line: string) => void;
+  onUsage?: (u: Usage, line: string) => void;
+  onActivity?: (a: { kind: 'prompt' | 'tool' | 'done' | 'info'; text: string }) => void;
+  /** Called once the session is over and the workspace is deleted. */
+  onEnded?: (reason: string) => void;
+  /** The recipient told us their name. */
+  onPeer?: (name: string) => void;
+  /** Close the network link after everything queued has been sent. */
+  closeLink: () => void;
+}
+
+const money = (n: number) => `$${n.toFixed(n < 1 ? 3 : 2)}`;
+
+export class SharerSession {
+  readonly ws = new Workspace();
+  private engine!: Engine;
+  private busy: string | null = null;
+  private turnDone: Promise<void> = Promise.resolve();
+  private concludeAfter: string | null = null;
+  private queue: Message[] = [];
+  private tasks = 0;
+  private lastTaskUsd = 0;
+  private lastModel: string | undefined;
+  private lastTaskTokens: TokenCounts | undefined;
+  /** Decided by the recipient's first hello: share the project, or chat only. */
+  mode: 'project' | 'chat' | null = null;
+  private warned = false;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveTimer: ReturnType<typeof setInterval> | null = null;
+  private lateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Plan share: points used, the last 5-hour reading taken while a task ran, and the latest reading. */
+  private planUsed = 0;
+  private planLastTask = 0;
+  private planBase: number | null = null;
+  private planNow: PlanLimits | null = null;
+  /** Models offered to the recipient: the sharer's real list when it can be read. */
+  private models: ModelChoice[] = MODEL_CHOICES;
+  /** The recipient's display name ('' if they didn't give one). */
+  peerName = '';
+  ending = false;
+  ended = false;
+
+  private constructor(
+    private o: SharerOptions,
+    private d: SharerDeps,
+  ) {}
+
+  static async start(o: SharerOptions, d: SharerDeps): Promise<SharerSession> {
+    const s = new SharerSession(o, d);
+    await sweepStaleWorkspaces((m) => d.print(m));
+    await s.ws.create();
+    const log = o.log ?? (() => {});
+    s.engine = o.mock
+      ? new MockEngine(s.ws)
+      : new ClaudeEngine({
+          ws: s.ws,
+          model: o.model,
+          sandbox: o.sandbox,
+          allowedDomains: o.allowedDomains ?? DEFAULT_DOMAINS,
+          // With a plan share, the plan usage is the limit (checked every minute).
+          budgetUsd: o.planShare ? 0 : o.budgetUsd,
+          claudePath: o.claudePath,
+          loadSdk: o.loadSdk,
+          ask: o.ask,
+          log,
+        });
+    s.expiryTimer = setTimeout(() => void s.shutdown('the session time is up'), Math.max(0, o.exp - Date.now()));
+    const [models] = await Promise.all([s.engine.supportedModels?.().catch(() => null), o.planShare ? s.readPlan('peek') : null]);
+    if (models?.length) s.models = models;
+    return s;
+  }
+
+  /** "Rahul", or "They" when the recipient gave no name. */
+  private get who(): string {
+    return this.peerName || 'They';
+  }
+
+  get planMode(): boolean {
+    return !!this.o.planShare;
+  }
+
+  /**
+   * Plan share accounting. Only usage while one of their tasks runs is counted, so
+   * the sharer's own use of Claude in between is never charged to the session.
+   *   start: remember the reading;  tick: add what changed since;  peek: just refresh.
+   */
+  private async readPlan(kind: 'start' | 'tick' | 'peek'): Promise<void> {
+    if (!this.o.planShare) return;
+    const p = await this.engine.planLimits?.().catch(() => null);
+    const now = p?.available ? p.fiveHour?.used : undefined;
+    if (p) this.planNow = p;
+    if (now === undefined) return;
+    if (kind !== 'peek' && this.planBase !== null) {
+      // A drop means the 5-hour window reset: nothing to add.
+      const d = now - this.planBase;
+      if (d > 0) {
+        this.planUsed += d;
+        this.planLastTask += d;
+      }
+    }
+    if (kind === 'start' || (kind === 'tick' && this.planBase !== null)) this.planBase = now;
+  }
+
+  get isBusy(): boolean {
+    return !!this.busy;
+  }
+
+  usage(): Usage {
+    const used = this.engine.spentUsd();
+    const u: Usage = {
+      usedUsd: used,
+      budgetUsd: this.o.planShare ? 0 : this.o.budgetUsd,
+      tasks: this.tasks,
+      lastTaskUsd: this.lastTaskUsd,
+      lastModel: this.lastModel,
+      tokens: this.engine.tokens(),
+      lastTaskTokens: this.lastTaskTokens,
+      live: !!this.liveTimer,
+      state: 'ok',
+    };
+    if (this.o.planShare)
+      u.plan = {
+        share: this.o.planShare,
+        used: this.planUsed,
+        lastTask: this.planLastTask,
+        windowUsed: this.planNow?.fiveHour?.used,
+        resetsAt: this.planNow?.fiveHour?.resetsAt ?? undefined,
+      };
+    const ratio = allocationRatio(u) ?? 0;
+    u.state = ratio >= 1 ? 'exhausted' : ratio >= WARN_AT ? 'warn' : 'ok';
+    return u;
+  }
+
+  /** What this session used, for estimates next time. */
+  stats(): { tasks: number; planUsed: number; usedUsd: number; planMode: boolean } {
+    return { tasks: this.tasks, planUsed: this.planUsed, usedUsd: this.engine.spentUsd(), planMode: this.planMode };
+  }
+
+  private async publishUsage(): Promise<Usage> {
+    const u = this.usage();
+    await this.send({ t: 'usage', usage: u });
+    this.d.onUsage?.(u, this.usageLine());
+    return u;
+  }
+
+  /** Every minute while a task runs: fresh numbers for both sides, and a hard stop at 100%. */
+  private async liveTick(): Promise<void> {
+    if (!this.busy || this.ending) return;
+    await this.readPlan('tick');
+    const u = await this.publishUsage();
+    if (u.state === 'exhausted' && this.busy) {
+      this.d.print('  The allocation is used up: stopping the current task.');
+      await this.engine.interrupt();
+    }
+  }
+
+  usageLine(): string {
+    const u = this.usage();
+    const left = Math.max(0, this.o.exp - Date.now());
+    const r = allocationRatio(u);
+    const pct = u.plan
+      ? `${Math.min(100, Math.round((r ?? 0) * 100))}% of the shared limit (${u.plan.used} of ${u.plan.share} points of your 5-hour limit${u.plan.windowUsed !== undefined ? `, window ${u.plan.windowUsed}% used` : ''})`
+      : r !== null
+        ? `${Math.min(100, Math.round(r * 100))}% of allocation (${money(u.usedUsd)} of ${money(u.budgetUsd)})`
+        : `${money(u.usedUsd)} used, no limit`;
+    const tok = u.tokens ? ` · ${fmtTokens(totalTokens(u.tokens))} tokens` : '';
+    return `Usage: ${pct}${tok} · ${u.tasks} task(s) · ${Math.floor(left / 3_600_000)}h ${Math.floor((left % 3_600_000) / 60_000)}m left`;
+  }
+
+  /** Stop the task Claude is working on (the session keeps going). */
+  async stopTask(): Promise<boolean> {
+    if (!this.busy) return false;
+    await this.engine.interrupt();
+    return true;
+  }
+
+  async handle(m: Message): Promise<void> {
+    try {
+      await this.handleInner(m);
+    } catch (e) {
+      await this.send({ t: 'error', message: (e as Error).message });
+    }
+  }
+
+  private async handleInner(m: Message): Promise<void> {
+    const h = m.h;
+    switch (h.t) {
+      case 'hello':
+        if (cleanName(h.name) && cleanName(h.name) !== this.peerName) {
+          this.peerName = cleanName(h.name);
+          this.d.print(`${this.peerName} joined.`);
+          this.d.onPeer?.(this.peerName);
+        }
+        if (this.mode === null) {
+          this.mode = h.share === false ? 'chat' : 'project';
+          if (this.mode === 'chat') {
+            this.ws.markEmpty();
+            this.engine.setChatOnly?.(true);
+            this.d.print('The recipient joined in chat-only mode: no project files are shared.');
+            this.d.onActivity?.({ kind: 'info', text: `${this.who} joined to chat only. No project files were shared.` });
+          }
+        }
+        await this.send({
+          t: 'hello',
+          role: 'sharer',
+          v: PROTOCOL_VERSION,
+          hasWorkspace: this.ws.ready,
+          exp: this.o.exp,
+          sandbox: this.o.sandbox,
+          model: this.o.model,
+          usage: this.usage(),
+          models: this.models,
+          chatOnly: this.mode === 'chat',
+          name: cleanName(this.o.name) || undefined,
+        });
+        if (this.ws.ready) await this.send({ t: 'ready', files: this.ws.fileCount, bytes: this.ws.bytes });
+        break;
+      case 'snapshot': {
+        if (!m.body) throw new Error('snapshot without data');
+        const t0 = Date.now();
+        if (this.ws.ready) {
+          await this.ws.destroy();
+          await this.ws.create();
+        }
+        await this.ws.loadSnapshot(m.body);
+        this.d.print(`Project received: ${this.ws.fileCount} files, ${(m.body.length / 1e6).toFixed(1)} MB zipped, ${Date.now() - t0} ms`);
+        this.d.onActivity?.({ kind: 'info', text: `Project received (${this.ws.fileCount} files)` });
+        await this.send({ t: 'ready', files: this.ws.fileCount, bytes: this.ws.bytes });
+        break;
+      }
+      case 'prompt':
+        if (this.ending) return;
+        if (this.usage().state === 'exhausted' && !h.conclude) {
+          await this.send({ t: 'turn_done', id: h.id, ok: false, error: 'The allocation for this session is used up.' });
+          return;
+        }
+        this.queue.push(m);
+        void this.drain();
+        break;
+      case 'cancel':
+        if (this.busy === h.id) await this.engine.interrupt();
+        break;
+      case 'context': {
+        // Hard cap, whatever the recipient sends (about 90k tokens).
+        const text = h.text.length > 340_000 ? h.text.slice(0, 340_000) + '\n\n[…context cut to stay within size…]' : h.text;
+        this.engine.setPriorContext?.(text);
+        const size = `${h.level}, about ${Math.round(h.tokens / 100) / 10}k tokens`;
+        this.d.print(`Context received from their own session "${h.title}" (${size}).`);
+        this.d.onActivity?.({ kind: 'info', text: `${this.who} shared context from their session “${h.title}” (${size}).` });
+        break;
+      }
+      case 'end':
+        await this.shutdown('the recipient ended the session');
+        break;
+    }
+  }
+
+  private send(h: Header, body?: Uint8Array): Promise<void> {
+    return this.d.send(h, body).catch((e) => this.o.log?.('send failed', (e as Error).message));
+  }
+
+  private async drain(): Promise<void> {
+    if (this.busy || !this.ws.ready || this.ending) return;
+    const m = this.queue.shift();
+    if (!m || m.h.t !== 'prompt') return;
+    const h = m.h;
+    this.busy = h.id;
+    let release!: () => void;
+    this.turnDone = new Promise((r) => (release = r));
+    try {
+      await this.ws.applyDelta(m.body, h.deletes);
+      const text = h.conclude ? CONCLUDE_PROMPT : h.text;
+      // Only models we offer; anything else falls back to the sharer's default.
+      const model = this.models.some((c) => c.id && c.id === h.model) ? h.model : undefined;
+      if (h.conclude) this.concludeAfter = h.id;
+      const shown = (model ? `[${modelFamily(model)}] ` : '') + (h.conclude ? '(wrap up requested)' : h.text.slice(0, 200));
+      this.d.print(`> ${shown}`);
+      this.d.onActivity?.({ kind: 'prompt', text: shown });
+      if (this.lateTimer) {
+        clearTimeout(this.lateTimer);
+        this.lateTimer = null;
+        await this.readPlan('tick'); // finish counting the previous task first
+      }
+      this.planLastTask = 0;
+      await this.readPlan('start');
+      this.liveTimer = setInterval(() => void this.liveTick().catch(() => {}), LIVE_USAGE_MS);
+      const r = await this.engine.run(text, (ev) => {
+        if (ev.k === 'tool') this.d.onActivity?.({ kind: 'tool', text: `${ev.name} ${ev.summary}`.slice(0, 200) });
+        void this.send({ t: 'ev', id: h.id, ev });
+      }, model);
+      if (this.liveTimer) clearInterval(this.liveTimer);
+      this.liveTimer = null;
+      await this.readPlan('tick');
+      if (this.o.planShare && this.planBase !== null) {
+        // Usage can be reported a little late: look once more, then stop counting.
+        this.lateTimer = setTimeout(() => {
+          this.lateTimer = null;
+          if (this.busy || this.ending) return;
+          void this.readPlan('tick')
+            .then(() => {
+              this.planBase = null;
+              return this.publishUsage();
+            })
+            .then((u) => {
+              if (u.state === 'exhausted' && !this.ending) void this.shutdown('the allocation for this session is used up');
+            })
+            .catch(() => {});
+        }, LATE_PLAN_MS);
+      }
+      this.tasks++;
+      this.lastTaskUsd = r.costUsd ?? 0;
+      if (r.model) this.lastModel = r.model;
+      if (r.tokens) this.lastTaskTokens = r.tokens;
+      await this.sendChanges(h.id);
+      await this.send({ t: 'turn_done', id: h.id, ...r, points: this.o.planShare ? this.planLastTask : undefined });
+      const u = await this.publishUsage();
+      this.d.print(`  ${this.usageLine()}`);
+      this.d.onActivity?.({ kind: 'done', text: r.ok ? 'Task finished' : `Task stopped: ${r.error ?? ''}` });
+      if (u.state === 'warn' && !this.warned) {
+        this.warned = true;
+        await this.send({ t: 'ev', id: h.id, ev: { k: 'status', text: 'Over 80% of the allocation is used. Consider wrapping up.' } });
+      }
+      if (u.state === 'exhausted') void this.shutdown('the allocation for this session is used up');
+      else if (this.concludeAfter === h.id) void this.shutdown('the session was wrapped up');
+    } catch (e) {
+      await this.send({ t: 'turn_done', id: h.id, ok: false, error: (e as Error).message });
+    } finally {
+      if (this.liveTimer) clearInterval(this.liveTimer);
+      this.liveTimer = null;
+      this.busy = null;
+      release();
+      void this.drain();
+    }
+  }
+
+  /** Package everything Claude changed since the recipient last heard, and send it. */
+  private async sendChanges(id: string, final = false): Promise<void> {
+    if (!this.ws.ready || this.mode === 'chat') return;
+    const c = await this.ws.collectChanges();
+    if (!c.files.length) return;
+    await this.send({ t: 'patch', id, files: c.files, skipped: c.skipped, final }, c.zip);
+    this.d.print(`  ${c.files.length} file(s) changed${final ? ' (final)' : ''}`);
+  }
+
+  /**
+   * End the session: stop Claude, send the latest changes and usage, tell the
+   * recipient, then delete the workspace. Safe to call more than once.
+   */
+  async shutdown(reason: string): Promise<void> {
+    if (this.ending) return;
+    this.ending = true;
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    if (this.lateTimer) clearTimeout(this.lateTimer);
+    this.d.print(`Ending session: ${reason}`);
+    this.queue.length = 0;
+    if (this.busy) {
+      await this.engine.interrupt();
+      // Give the running task a moment to stop; it sends its own changes when it does.
+      await Promise.race([this.turnDone, new Promise((r) => setTimeout(r, 15_000))]);
+    }
+    try {
+      if (this.planBase !== null) await this.readPlan('tick').catch(() => {});
+      await this.sendChanges('final', true);
+      await this.send({ t: 'usage', usage: this.usage() });
+      await this.send({ t: 'end', reason });
+      this.d.print(this.usageLine());
+    } catch {}
+    this.engine.close();
+    this.d.closeLink();
+    await this.ws.destroy();
+    this.ended = true;
+    this.d.print('Workspace deleted. Nothing from the recipient is left on this machine.');
+    this.d.onEnded?.(reason);
+  }
+
+  /** Synchronous last resort (process exit). */
+  destroySync(): void {
+    this.ws.destroySync();
+  }
+}

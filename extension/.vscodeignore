@@ -1,0 +1,5 @@
+# Only the built extension, its icon, README and LICENSE go into the .vsix.
+src/**
+**/*.map
+**/*.ts
+.vscodeignore

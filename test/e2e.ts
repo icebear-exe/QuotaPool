@@ -1,0 +1,177 @@
+// Headless recipient used to test the whole path without VS Code:
+// invite -> relay -> WebRTC -> snapshot -> prompt (+ local edit sync) -> live events -> patch -> end.
+//
+//   node dist/e2e.mjs <invite-file> <project-dir> [--relay-only]
+//
+// E2E_SCENARIO:
+//   end    (default) one task, then the recipient ends the session
+//   wrap   one task, then "Wrap up" (conclude) which ends the session
+//   budget tasks until the allocation is used up; the sharer ends the session
+
+import { readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { RTCPeerConnection } from 'node-datachannel/polyfill';
+import { unzipSync } from 'fflate';
+import { Link } from '../shared/link';
+import { Message, PROTOCOL_VERSION, Usage, allocationRatio, decodeInvite } from '../shared/protocol';
+import { ProjectMirror } from '../extension/src/mirror';
+
+const [inviteFile, projectDir, flag] = process.argv.slice(2);
+const relayOnly = flag === '--relay-only';
+const scenario = process.env.E2E_SCENARIO || 'end';
+/** Chat only: the recipient shares no project. */
+const chat = scenario === 'chat';
+const prompt = process.env.E2E_PROMPT || 'Say hello';
+const t0 = Date.now();
+const ms = () => `${Date.now() - t0}ms`;
+const fail = (msg: string) => {
+  console.error(`FAIL: ${msg}`);
+  process.exit(1);
+};
+setTimeout(() => fail('timed out'), Number(process.env.E2E_TIMEOUT || 90_000));
+
+async function main(): Promise<void> {
+  for (let i = 0; !existsSync(inviteFile); i++) {
+    if (i > 100) fail('no invite file');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const invite = decodeInvite(await readFile(inviteFile, 'utf8'));
+  const mirror = new ProjectMirror(projectDir, { exclude: [], maxFileBytes: 5 * 1024 * 1024 });
+  let helloSent = false;
+  let sent = false;
+  let n = 0;
+  let usage: Usage | null = null;
+  const events: string[] = [];
+  let patched: Record<string, string> = {};
+
+  const link: Link = new Link({
+    relay: invite.relay,
+    sid: invite.sid,
+    token: invite.token,
+    key: invite.key,
+    role: 'recipient',
+    rtc: relayOnly ? null : (RTCPeerConnection as unknown as new (c: RTCConfiguration) => globalThis.RTCPeerConnection),
+    log: (...a) => process.env.E2E_VERBOSE && console.log('  [link]', ...a),
+    onState: (s, peer) => {
+      console.log(`[${ms()}] state=${s} peer=${peer}`);
+      if (peer && !helloSent && (s === 'relay' || s === 'p2p')) {
+        helloSent = true;
+        void link.send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: !chat, name: 'Tester' });
+        // Optional earlier-session context, sent right after hello like the extension does.
+        if (process.env.E2E_CONTEXT)
+          void link.send({ t: 'context', title: 'Test session', level: 'Overview', text: process.env.E2E_CONTEXT, tokens: 50 });
+      }
+    },
+    onMessage: (m: Message) => void onMessage(m).catch((e) => fail((e as Error).message)),
+  });
+
+  const sendPrompt = async (text: string, conclude = false, model?: string) => {
+    const d = chat ? { deletes: [] as string[], zip: undefined, changed: 0 } : await mirror.delta();
+    const id = `p${++n}`;
+    await link.send({ t: 'prompt', id, text, deletes: d.deletes, conclude, model }, d.zip);
+    console.log(`[${ms()}] ${conclude ? 'wrap up' : 'prompt'} ${id} sent with ${d.changed} changed file(s) via ${link.isP2P ? 'P2P' : 'relay'}`);
+  };
+
+  async function onMessage(m: Message): Promise<void> {
+    const h = m.h;
+    if (h.t === 'hello') {
+      if (h.usage) usage = h.usage;
+      if (process.env.E2E_EXPECT_NAME && h.name !== process.env.E2E_EXPECT_NAME) fail(`expected the sharer's name ${process.env.E2E_EXPECT_NAME}, got ${h.name}`);
+      if (process.env.E2E_EXPECT_NAME && invite.name !== process.env.E2E_EXPECT_NAME) fail('the invite did not carry the sharer\'s name');
+      if (chat && (!h.chatOnly || !h.hasWorkspace)) fail('sharer did not switch to chat-only mode');
+      if (!h.hasWorkspace && !sent) {
+        sent = true;
+        const s = await mirror.snapshot();
+        const names = Object.keys(unzipSync(s.zip));
+        if (names.some((x) => x === '.env' || x.endsWith('/.env'))) fail('.env was included in the snapshot');
+        if (!relayOnly) for (let i = 0; i < 50 && !link.isP2P; i++) await new Promise((r) => setTimeout(r, 100));
+        const t = Date.now();
+        await link.send({ t: 'snapshot', files: s.files }, s.zip);
+        console.log(`[${ms()}] snapshot sent: ${s.files} files, ${(s.zip.length / 1024).toFixed(0)} KiB via ${link.isP2P ? 'P2P' : 'relay'} in ${Date.now() - t}ms`);
+      }
+    } else if (h.t === 'ready') {
+      console.log(`[${ms()}] sharer ready: ${h.files} files`);
+      // Local edit after the snapshot: must reach the sharer with the prompt.
+      if (!chat) await writeFile(join(projectDir, 'delta-check.txt'), 'edited locally after snapshot\n');
+      await sendPrompt(prompt);
+    } else if (h.t === 'ev') {
+      const e = h.ev;
+      const line =
+        e.k === 'text'
+          ? `text: ${e.text.replace(/\n/g, ' ').slice(0, 120)}`
+          : e.k === 'tool'
+            ? `tool ${e.name}: ${e.summary}`
+            : e.k === 'tool_result'
+              ? `result${e.isError ? ' (error)' : ''}: ${e.output.slice(0, 80).replace(/\n/g, ' ')}`
+              : `status: ${e.text}`;
+      events.push(line);
+      console.log(`[${ms()}]   ${line}`);
+      // End while Claude is still working: its edits so far must still reach us.
+      if (scenario === 'midtask' && e.k === 'tool_result' && events.length === 4) {
+        console.log(`[${ms()}] ending the session mid-task`);
+        await link.send({ t: 'end', reason: 'test ended mid-task' });
+      }
+    } else if (h.t === 'usage') {
+      usage = h.usage;
+      const u = h.usage;
+      const r = allocationRatio(u);
+      console.log(`[${ms()}] usage: ${r !== null ? `${Math.round(r * 100)}%` : `$${u.usedUsd}`}${u.plan ? ` (plan ${u.plan.used}/${u.plan.share} pts)` : ''} · ${u.tasks} task(s) · ${u.state}`);
+    } else if (h.t === 'patch') {
+      if (chat) fail('chat-only session sent file changes');
+      const files = m.body?.length ? unzipSync(m.body) : {};
+      patched = { ...patched, ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, new TextDecoder().decode(v)])) };
+      console.log(`[${ms()}] patch${h.final ? ' (final)' : ''}: ${h.files.map((f) => `${f.op} ${f.path}`).join(', ')}`);
+    } else if (h.t === 'turn_done') {
+      console.log(`[${ms()}] turn ${h.id} done ok=${h.ok} model=${h.model}${h.error ? ` error=${h.error}` : ''}${h.costUsd ? ` cost=$${h.costUsd.toFixed(4)}` : ''}`);
+      if (scenario === 'model' && h.id === 'p2') {
+        if (!h.ok) fail(h.error || 'second task failed');
+        if (!/sonnet/i.test(h.model || '')) fail(`expected the second task on Sonnet, got ${h.model}`);
+        await link.send({ t: 'end', reason: 'test finished' });
+        return;
+      }
+      if (h.id !== 'p1' || scenario === 'midtask') return; // a stopped task reports ok=false on purpose
+      if (!h.ok) fail(h.error || 'turn failed');
+      if (!events.length) fail('no live events received');
+      if (chat) {
+        if (events.some((e) => /^tool (Write|Edit|MultiEdit)/.test(e))) fail('Claude wrote files in chat-only mode');
+        await link.send({ t: 'end', reason: 'test finished' });
+        return;
+      }
+      if (process.env.E2E_EXPECT_MOCK) {
+        const out = patched['MOCK_OUTPUT.md'];
+        if (!out?.includes(prompt)) fail('patch did not contain the expected file');
+        if (!out.includes('edited locally after snapshot')) fail('local edit did not reach the sharer');
+      }
+      if (scenario === 'end') await link.send({ t: 'end', reason: 'test finished' });
+      else if (scenario === 'wrap') await sendPrompt('', true);
+      else if (scenario === 'budget') await sendPrompt('second task');
+      else if (scenario === 'model') await sendPrompt(process.env.E2E_PROMPT2 || 'Say hi in five words.', false, 'sonnet');
+    } else if (h.t === 'end') {
+      console.log(`[${ms()}] sharer ended the session: ${h.reason}`);
+      if (scenario === 'budget') {
+        if (usage?.state !== 'exhausted') fail(`expected exhausted usage, got ${usage?.state}`);
+        if (process.env.E2E_EXPECT_PLAN && !(usage?.plan && usage.plan.used >= usage.plan.share))
+          fail(`expected the plan share to be used up, got ${JSON.stringify(usage?.plan)}`);
+        if (!/allocation/.test(h.reason)) fail('end reason should mention the allocation');
+      }
+      if (scenario === 'wrap') {
+        if (!events.some((e) => /wrap up/i.test(e))) fail('wrap-up instructions did not reach Claude');
+        if (!/wrapped up/.test(h.reason)) fail('end reason should say the session was wrapped up');
+      }
+      if (scenario === 'end' && !/recipient/.test(h.reason)) fail('end reason should say the recipient ended it');
+      if (scenario === 'midtask' && !patched['MOCK_OUTPUT.md']) fail('changes made before the session ended were not sent');
+      console.log(`PASS ${scenario} (${link.isP2P ? 'P2P' : 'relay'}) in ${ms()}`);
+      setTimeout(() => {
+        link.close();
+        process.exit(0);
+      }, 200);
+    } else if (h.t === 'error') {
+      fail(h.message);
+    }
+  }
+
+  await link.start();
+}
+
+main().catch((e) => fail((e as Error).message));

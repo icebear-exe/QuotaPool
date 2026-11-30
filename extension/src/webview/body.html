@@ -1,0 +1,71 @@
+<header class="bar">
+  <span id="dot" class="dot off"></span>
+  <div class="title"><strong>Remote Claude</strong><span id="status">Connecting…</span></div>
+  <span id="timer" class="muted"></span>
+  <button id="wrap" class="secondary" disabled hidden title="Ask Claude to finish safely, summarize, and end the session">Wrap up</button>
+  <button id="end" class="secondary" hidden>End session</button>
+</header>
+<section id="joinCard" class="join-card">
+  <h2 id="joinTitle">Join a shared Claude session</h2>
+  <p id="joinIntro" class="muted">You'll use the sharer's Claude Code. Choose whether Claude can see this project.</p>
+  <label class="check">
+    <input type="checkbox" id="shareFolder" checked>
+    <span>Share <strong id="folderName">this folder</strong> with <span id="shareWith">the sharer</span></span>
+  </label>
+  <select id="folderPick" hidden></select>
+  <p id="shareHelp" class="muted help"></p>
+  <div class="ctx">
+    <div class="ctx-head"><strong>Share context from your own Claude sessions</strong> <span class="muted">(optional)</span></div>
+    <p class="muted help">
+      Pick up where one of your Claude Code sessions stopped. Only your requests and Claude's written replies are sent:
+      tool calls and their output are left out, and obvious secrets are masked.
+    </p>
+    <select id="ctxSession" aria-label="Session to continue"><option value="">Start fresh (no earlier context)</option></select>
+    <div id="ctxLevels" class="levels" role="radiogroup" aria-label="How much context to share" hidden></div>
+    <div id="ctxMeta" class="ctx-meta" hidden>
+      <button type="button" id="ctxPreview" class="link">Preview what will be sent</button>
+      <span id="ctxNote" class="muted"></span>
+    </div>
+  </div>
+  <div class="row"><button id="joinBtn">Join session</button></div>
+</section>
+<div class="layout" id="layout" hidden>
+  <main class="chat">
+    <div id="log" class="log" aria-live="polite"></div>
+    <form id="composer" class="composer">
+      <textarea id="input" rows="3" placeholder="Waiting for the sharer's machine…" disabled></textarea>
+      <div class="actions">
+        <span id="hint" class="muted"></span>
+        <label class="model-pick" title="Cheaper models make the sharer's allocation last longer">
+          <span class="sr-only">Model</span>
+          <select id="model" disabled aria-label="Model"><option value="">Model: default</option></select>
+        </label>
+        <button id="stop" type="button" class="secondary" hidden>Stop</button>
+        <button id="send" type="submit" disabled>Send</button>
+      </div>
+    </form>
+  </main>
+  <aside class="side">
+    <section class="usage" id="usage">
+      <h3 id="usageTitle">Sharer's allocation</h3>
+      <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
+      <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
+      <p id="usageLeft" class="usage-line">Waiting for the sharer…</p>
+      <p id="usageTokens" class="usage-line tokens" hidden></p>
+      <p id="usageDetail" class="usage-line muted"></p>
+    </section>
+    <section class="term-section">
+      <h3><span id="termTitle">Terminal on sharer's machine</span> <span id="termCount" class="muted"></span></h3>
+      <div id="term" class="term" role="log" aria-live="polite"><div class="term-empty">No commands yet.</div></div>
+    </section>
+    <section id="filesSection"><h3>Files changed</h3>
+      <label class="check auto-apply"><input id="autoApply" type="checkbox" checked> Apply Claude's changes automatically</label>
+      <ul id="files" class="files"><li class="muted">No changes yet.</li></ul>
+      <div id="pendingActions" class="row"><button id="applyAll" disabled>Apply all</button><button id="discardAll" class="secondary" disabled>Discard all</button></div>
+      <div id="appliedBox" hidden>
+        <div class="applied-head"><span>Applied to your project</span><button id="undoAll" class="small secondary">Undo all</button></div>
+        <ul id="appliedList" class="files"></ul>
+      </div>
+    </section>
+  </aside>
+</div>

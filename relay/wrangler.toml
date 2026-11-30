@@ -1,0 +1,29 @@
+name = "quotapool-relay"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+# Nothing secret to set, and no limits by default: it's your account.
+# For a relay you open to the public, add limits as variables in the Cloudflare
+# dashboard (Workers > quotapool-relay > Settings > Variables), e.g.
+#   MAX_ACTIVE_SESSIONS = "50"        sessions open at once
+#   MAX_SESSIONS_PER_IP_HOUR = "20"   new sessions per network per hour
+#   MAX_SESSION_MINUTES = "480"       longest session (default 480)
+# keep_vars keeps them when you deploy again.
+keep_vars = true
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "LIMITS"
+class_name = "Limits"
+
+# Free plan: Durable Objects must be SQLite-backed.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Limits"]

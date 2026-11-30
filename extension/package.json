@@ -1,0 +1,137 @@
+{
+  "name": "quotapool",
+  "displayName": "QuotaPool",
+  "description": "Out of Claude Code usage? Borrow a teammate's. QuotaPool lets someone share part of their Claude Code limit with you from VS Code: Claude works on a sandboxed copy of your project on their machine, and its changes land in yours.",
+  "version": "0.11.1",
+  "publisher": "icebear-py",
+  "license": "MIT",
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#1F1F1F",
+    "theme": "dark"
+  },
+  "pricing": "Free",
+  "keywords": [
+    "claude",
+    "claude code",
+    "ai",
+    "pair programming",
+    "share",
+    "rate limit"
+  ],
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "quotapool.share",
+        "title": "Share my Claude (start a session)",
+        "category": "QuotaPool"
+      },
+      {
+        "command": "quotapool.join",
+        "title": "Join a shared Claude session",
+        "category": "QuotaPool"
+      },
+      {
+        "command": "quotapool.setupRelay",
+        "title": "Set up or change relay",
+        "category": "QuotaPool"
+      },
+      {
+        "command": "quotapool.menu",
+        "title": "Show menu",
+        "category": "QuotaPool"
+      },
+      {
+        "command": "quotapool.setName",
+        "title": "Set your name",
+        "category": "QuotaPool"
+      }
+    ],
+    "configuration": {
+      "title": "QuotaPool",
+      "properties": {
+        "quotapool.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra .gitignore-style patterns that are never sent to the sharer. Secrets like .env and keys are always excluded."
+        },
+        "quotapool.maxFileSizeMB": {
+          "type": "number",
+          "default": 5,
+          "description": "Files bigger than this are not sent."
+        },
+        "quotapool.peerToPeer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Connect directly to the sharer when possible. Turn off to always use the relay."
+        },
+        "quotapool.relayUrl": {
+          "type": "string",
+          "default": "",
+          "description": "The relay both sides connect through. Set it up with \"QuotaPool: Set up or change relay\". You and the person you share with must use the same relay."
+        },
+        "quotapool.defaultBudgetUsd": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "description": "Default allocation when you share, in Claude Code's estimated USD. 0 means no limit."
+        },
+        "quotapool.defaultMinutes": {
+          "type": "number",
+          "default": 120,
+          "enum": [
+            30,
+            60,
+            120,
+            240,
+            480
+          ],
+          "description": "Default session length when you share."
+        },
+        "quotapool.claudePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to your Claude Code executable. Leave empty to find it automatically."
+        },
+        "quotapool.sandbox": {
+          "type": "boolean",
+          "default": true,
+          "description": "When you share, run Claude's commands in Claude Code's sandbox. If off, you approve every command."
+        },
+        "quotapool.autoApply": {
+          "type": "boolean",
+          "default": true,
+          "description": "Write Claude's changes to your project as soon as they arrive. Each file can still be undone from the Remote Claude panel. Files with unsaved edits are never overwritten."
+        },
+        "quotapool.yourName": {
+          "type": "string",
+          "default": "",
+          "maxLength": 32,
+          "description": "Your name, shown to the people you share with (optional)."
+        }
+      }
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/icebear-exe/quotapool.git"
+  },
+  "homepage": "https://github.com/icebear-exe/quotapool#readme",
+  "bugs": {
+    "url": "https://github.com/icebear-exe/quotapool/issues"
+  }
+}

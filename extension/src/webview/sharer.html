@@ -1,0 +1,74 @@
+<header class="bar">
+  <span id="dot" class="dot off"></span>
+  <div class="title"><strong>Share my Claude</strong><span id="status">Not sharing</span></div>
+  <span id="timer" class="muted"></span>
+  <button id="stopTask" class="secondary" hidden>Stop current task</button>
+  <button id="end" class="secondary" hidden>End session</button>
+</header>
+<div class="share">
+  <section id="setup" class="card">
+    <h2>Let someone use your Claude Code</h2>
+    <p class="muted">
+      Their project is copied to a temporary folder on this computer. Claude works on it in a sandbox, they see everything
+      live and apply the changes on their side. The folder is deleted when the session ends.
+    </p>
+    <form id="startForm" class="form">
+      <p id="limitsNote" class="muted limits-note">Checking your Claude limits…</p>
+      <div id="planBox" class="alloc" hidden>
+        <div class="limit-head"><span>Your 5-hour limit</span><span id="fiveText" class="muted"></span></div>
+        <div class="meter stack" aria-hidden="true"><div id="fiveUsed" class="seg-used"></div><div id="fiveShare" class="seg-share"></div></div>
+        <div class="legend muted"><span><i class="sw sw-used"></i>already used</span><span><i class="sw sw-share"></i>you share</span><span><i class="sw sw-keep"></i>you keep</span></div>
+        <label class="slider">
+          <span>Share <strong id="shareOut">20%</strong> of your 5-hour limit</span>
+          <input id="share" type="range" min="1" max="100" step="1" value="20" aria-describedby="estimate">
+        </label>
+        <p id="estimate" class="estimate"></p>
+        <p id="weekText" class="muted small"></p>
+        <button id="useUsd" class="link text-link" type="button">Use a dollar amount instead</button>
+      </div>
+      <label id="usdBox" hidden>
+        <span>Allocation</span>
+        <span class="field"><span class="prefix">$</span><input id="budget" type="number" min="0" step="0.5" value="5" required></span>
+        <small id="usdEstimate" class="estimate"></small>
+        <small class="muted">Claude Code's cost estimate. 0 means no limit.</small>
+        <button id="usePlan" class="link text-link" type="button" hidden>Share a % of my limit instead</button>
+      </label>
+      <label>
+        <span>Duration</span>
+        <select id="minutes">
+          <option value="30">30 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="120" selected>2 hours</option>
+          <option value="240">4 hours</option>
+          <option value="480">8 hours</option>
+        </select>
+      </label>
+      <p id="formError" class="error" role="alert"></p>
+      <div class="row"><button id="start" type="submit">Start sharing</button><span id="progress" class="muted"></span></div>
+    </form>
+    <p class="relay-line muted">Relay: <span id="relayHost">not set</span> · <button id="changeRelay" class="link text-link" type="button">Change</button></p>
+  </section>
+
+  <section id="live" class="live" hidden>
+    <div class="card">
+      <h3>Invite</h3>
+      <p class="muted">Send this to the person privately. Anyone with it can join until the session ends.</p>
+      <div class="invite"><code id="invite"></code><button id="copy">Copy invite</button></div>
+      <p id="joinHint" class="muted">They paste it in VS Code: <em>QuotaPool: Join a shared Claude session</em>.</p>
+    </div>
+    <div class="grid2">
+      <div class="card usage" id="usage">
+        <h3>Allocation used</h3>
+        <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
+        <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
+        <p id="usageLeft" class="usage-line"></p>
+        <p id="usageTokens" class="usage-line tokens" hidden></p>
+        <p id="usageDetail" class="usage-line muted"></p>
+      </div>
+      <div class="card">
+        <h3>What Claude is doing</h3>
+        <ul id="activity" class="activity"><li class="muted">Waiting for them to join…</li></ul>
+      </div>
+    </div>
+  </section>
+</div>

@@ -1,0 +1,369 @@
+// "Share my Claude": the sharer side inside VS Code.
+// The webview owns the network link (relay + WebRTC); this file owns the session:
+// the temporary workspace and Claude Code (through the Agent SDK and the sharer's
+// own installed `claude`).
+
+import * as vscode from 'vscode';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Header, Message } from '../../shared/protocol';
+import { SharerSession, createRelaySession } from '../../agent/src/session';
+import { SdkModule, readPlanLimits } from '../../agent/src/runner';
+import type { PlanLimits } from '../../shared/protocol';
+import { ensureSdk } from './sdk';
+import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, relayHost, setSharingInfo } from './relay';
+
+// A real dynamic import (the bundler must not turn it into require()).
+const nativeImport = new Function('u', 'return import(u)') as (u: string) => Promise<SdkModule>;
+
+/** What a typical task costs, learned from this sharer's past sessions. */
+const PPT_KEY = 'quotapool.pointsPerTask';
+const USD_KEY = 'quotapool.usdPerTask';
+/** Until a session teaches us: share of a 5-hour window one typical task uses, per plan. */
+const DEFAULT_PPT: Record<string, number> = { pro: 6, max: 1.5, team: 3, enterprise: 3 };
+const DEFAULT_USD_PER_TASK = 0.4;
+
+interface Learned {
+  value: number;
+  sessions: number;
+}
+
+/** Every open "Share my Claude" panel: one per session, several can run at once. */
+const panels = new Set<SharePanel>();
+let opened = 0;
+
+export function registerShare(ctx: vscode.ExtensionContext, out: vscode.OutputChannel): void {
+  setSharingInfo(() => {
+    const live = [...panels].filter((p) => p.live);
+    return { count: live.length, usedUsd: live.reduce((n, p) => n + p.usedUsd, 0) };
+  });
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand('quotapool.share', async () => {
+      const relay = await ensureRelay(ctx, 'Connect to a relay before sharing. The person you share with must use the same one.');
+      if (!relay) return;
+      // A panel that hasn't started yet is reused; otherwise each Share is a new session.
+      const idle = [...panels].find((p) => !p.started);
+      if (idle) idle.reveal();
+      else panels.add(new SharePanel(ctx, out, ++opened));
+    }),
+  );
+  registerTestHooks(ctx, out);
+}
+
+/** Hooks for the automated VS Code test (scripts/vscode-test.mjs); only exist when QUOTAPOOL_TEST is set. */
+function registerTestHooks(ctx: vscode.ExtensionContext, out: vscode.OutputChannel): void {
+  if (!process.env.QUOTAPOOL_TEST) return;
+  const latest = () => [...panels].pop();
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand('quotapool._test.share', async (budget = 1, minutes = 30) => {
+      await vscode.commands.executeCommand('quotapool.share');
+      const p = latest();
+      if (!p) throw new Error('no share panel');
+      return p.testStart(Number(budget), Number(minutes));
+    }),
+    vscode.commands.registerCommand('quotapool._test.shareState', () => latest()?.testState() ?? null),
+  );
+  void out;
+}
+
+export function disposeShare(): void {
+  for (const p of panels) p.destroySync();
+}
+
+/** Find the sharer's Claude Code executable. */
+async function findClaude(): Promise<string | null> {
+  const configured = vscode.workspace.getConfiguration('quotapool').get<string>('claudePath', '').trim();
+  if (configured) return existsSync(configured) ? configured : null;
+  const home = homedir();
+  const candidates = [
+    join(home, '.local', 'bin', 'claude'),
+    join(home, '.claude', 'local', 'claude'),
+    '/opt/homebrew/bin/claude',
+    '/usr/local/bin/claude',
+    join(home, '.npm-global', 'bin', 'claude'),
+    join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+  ];
+  for (const c of candidates) if (existsSync(c)) return c;
+  return new Promise((resolve) =>
+    execFile(process.platform === 'win32' ? 'where' : 'which', ['claude'], (err, stdout) =>
+      resolve(err ? null : stdout.split(/\r?\n/)[0].trim() || null),
+    ),
+  );
+}
+
+class SharePanel {
+  private panel: vscode.WebviewPanel;
+  private session: SharerSession | null = null;
+  private invite = '';
+  private watch: vscode.Disposable;
+
+  constructor(
+    private ctx: vscode.ExtensionContext,
+    private out: vscode.OutputChannel,
+    private n: number,
+  ) {
+    const dist = vscode.Uri.joinPath(ctx.extensionUri, 'dist');
+    this.panel = vscode.window.createWebviewPanel('quotapoolShare', 'Share my Claude', vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [dist],
+    });
+    this.panel.webview.html = this.html(dist);
+    this.panel.webview.onDidReceiveMessage((m) => void this.onMessage(m).catch((e) => this.fail(e)));
+    this.panel.onDidDispose(() => {
+      // Closing the panel ends sharing; the workspace is always deleted.
+      if (this.session && !this.session.ended) void this.session.shutdown('the sharer closed the sharing panel');
+      panels.delete(this);
+      this.watch.dispose();
+      refreshStatus();
+    });
+    this.watch = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('quotapool.relayUrl') && !this.started) this.post({ type: 'relay', host: relayHost(configuredRelay()) });
+    });
+  }
+
+  private webviewReady = false;
+  private limitsSent = false;
+
+  /** Test only: start sharing as if the form was submitted, once the panel has loaded. */
+  async testStart(budget: number, minutes: number): Promise<string> {
+    for (let i = 0; i < 200 && !(this.webviewReady && this.limitsSent); i++) await new Promise((r) => setTimeout(r, 100));
+    await this.start({ budget }, minutes);
+    return this.invite;
+  }
+
+  testState(): Record<string, unknown> {
+    return {
+      invite: this.invite,
+      live: this.live,
+      ended: !!this.session?.ended,
+      peerName: this.session?.peerName ?? '',
+      tasks: this.session?.stats().tasks ?? 0,
+      workspace: this.session?.ws.dir ?? '',
+      title: this.panel.title,
+    };
+  }
+
+  get started(): boolean {
+    return !!this.session;
+  }
+
+  get live(): boolean {
+    return !!this.session && !this.session.ended;
+  }
+
+  get usedUsd(): number {
+    return this.session?.usage().usedUsd ?? 0;
+  }
+
+  reveal(): void {
+    this.panel.reveal();
+  }
+
+  destroySync(): void {
+    this.session?.destroySync();
+  }
+
+  private post(m: unknown): void {
+    void this.panel.webview.postMessage(m);
+  }
+
+  private fail(e: unknown): void {
+    const message = e instanceof Error ? e.message : String(e);
+    this.out.appendLine(`Error: ${message}`);
+    this.post({ type: 'error', message });
+  }
+
+  private print = (line: string) => this.out.appendLine(line);
+
+  private async onMessage(m: { type: string; [k: string]: any }): Promise<void> {
+    switch (m.type) {
+      case 'ready': {
+        const cfg = vscode.workspace.getConfiguration('quotapool');
+        this.post({
+          type: 'defaults',
+          budget: cfg.get<number>('defaultBudgetUsd', 5),
+          minutes: cfg.get<number>('defaultMinutes', 120),
+          relay: relayHost(configuredRelay()),
+          p2p: cfg.get<boolean>('peerToPeer', true),
+        });
+        this.webviewReady = true;
+        await this.sendLimits();
+        this.limitsSent = true;
+        break;
+      }
+      case 'refreshLimits':
+        await this.sendLimits();
+        break;
+      case 'start':
+        await this.start(m.mode === 'plan' ? { share: Number(m.share) } : { budget: Number(m.budget) }, Number(m.minutes));
+        break;
+      case 'recv':
+        await this.session?.handle({ h: m.h as Header, body: m.body as Uint8Array | undefined } as Message);
+        break;
+      case 'copy':
+        await vscode.env.clipboard.writeText(this.invite);
+        this.post({ type: 'copied' });
+        break;
+      case 'stopTask': {
+        const ok = await this.session?.stopTask();
+        this.post({ type: 'activity', kind: 'info', text: ok ? 'Stopping the current task…' : 'Claude is not working on anything.' });
+        break;
+      }
+      case 'end':
+        await this.session?.shutdown('the sharer ended the session');
+        break;
+      case 'closedByRelay':
+        await this.session?.shutdown(`the relay closed the session: ${m.reason}`);
+        break;
+      case 'changeRelay':
+        openRelaySetup(this.ctx);
+        break;
+      case 'linkLog':
+        this.out.appendLine(`[link] ${m.text}`);
+        break;
+    }
+  }
+
+  /** The sharer's real Claude plan limits (or why they can't be read), plus what a task usually costs. */
+  private async sendLimits(): Promise<void> {
+    this.post({ type: 'limits', loading: true });
+    const claudePath = await findClaude();
+    let limits: PlanLimits | null = null;
+    if (claudePath) {
+      try {
+        const sdkUrl = pathToFileURL(await ensureSdk(this.ctx, this.print)).href;
+        limits = await readPlanLimits(() => nativeImport(sdkUrl), claudePath).catch(() => null);
+      } catch (e) {
+        this.print((e as Error).message);
+      }
+    }
+    const ppt = this.ctx.globalState.get<Learned>(PPT_KEY);
+    const usd = this.ctx.globalState.get<Learned>(USD_KEY);
+    this.post({
+      type: 'limits',
+      loading: false,
+      claudeFound: !!claudePath,
+      limits,
+      pointsPerTask: ppt?.value ?? DEFAULT_PPT[limits?.plan ?? ''] ?? 3,
+      usdPerTask: usd?.value ?? DEFAULT_USD_PER_TASK,
+      learned: !!(limits?.available ? ppt : usd),
+    });
+  }
+
+  /** Remember what a task cost in this session, so the next estimate is closer. */
+  private async learn(): Promise<void> {
+    const st = this.session?.stats();
+    if (!st || st.tasks < 1) return;
+    const update = async (key: string, sample: number) => {
+      if (!(sample > 0)) return;
+      const old = this.ctx.globalState.get<Learned>(key);
+      // Weighted toward recent sessions, but one odd session can't swing it too far.
+      const value = old ? old.value * 0.6 + sample * 0.4 : sample;
+      await this.ctx.globalState.update(key, { value, sessions: (old?.sessions ?? 0) + 1 });
+    };
+    if (st.planMode) await update(PPT_KEY, st.planUsed / st.tasks);
+    await update(USD_KEY, st.usedUsd / st.tasks);
+  }
+
+  private async start(alloc: { budget?: number; share?: number }, minutes: number): Promise<void> {
+    if (this.session && !this.session.ended) return;
+    const budget = alloc.budget ?? 0;
+    if (alloc.share !== undefined && !(alloc.share >= 1 && alloc.share <= 100)) throw new Error('Pick how much of your limit to share.');
+    if (!(budget >= 0) || !(minutes >= 5)) throw new Error('Enter an allocation (0 or more) and at least 5 minutes.');
+    const cfg = vscode.workspace.getConfiguration('quotapool');
+    const relay = configuredRelay() || (await ensureRelay(this.ctx, 'Connect to a relay to start sharing.'));
+    if (!relay) throw new Error('Connect to a relay first (Change relay).');
+
+    this.post({ type: 'progress', text: 'Looking for Claude Code…' });
+    const claudePath = await findClaude();
+    if (!claudePath)
+      throw new Error(
+        'Claude Code was not found on this computer. Install it and log in (run `claude` once in a terminal), or set "QuotaPool: Claude Path" in Settings.',
+      );
+
+    this.post({ type: 'progress', text: 'Creating the session…' });
+    // A full relay (503) or too many starts (429) comes back with a readable message.
+    const rs = await createRelaySession(relay, minutes, myName());
+    this.invite = rs.invite;
+
+    this.post({ type: 'progress', text: 'Getting the Claude Agent SDK ready…' });
+    const sdkUrl = pathToFileURL(await ensureSdk(this.ctx, this.print)).href;
+    this.session = await SharerSession.start(
+      {
+        exp: rs.exp,
+        budgetUsd: budget,
+        planShare: alloc.share,
+        // Automated tests run the mock engine (no Claude, no tokens).
+        mock: !!process.env.QUOTAPOOL_TEST_MOCK,
+        name: myName(),
+        sandbox: cfg.get<boolean>('sandbox', true),
+        claudePath,
+        loadSdk: () => nativeImport(sdkUrl),
+        ask: async (q) =>
+          (await vscode.window.showWarningMessage(`The person you share with wants to run a command:\n\n${q}`, { modal: true }, 'Allow')) ===
+          'Allow',
+        log: (...a) => this.out.appendLine(a.map(String).join(' ')),
+      },
+      {
+        // The webview sends these in order over the link.
+        send: async (h, body) => this.post({ type: 'send', h, body }),
+        print: this.print,
+        closeLink: () => this.post({ type: 'close' }),
+        onUsage: (u, line) => {
+          this.post({ type: 'usage', usage: u, line });
+          refreshStatus();
+        },
+        onActivity: (a) => this.post({ type: 'activity', ...a }),
+        onPeer: (name) => {
+          this.post({ type: 'peer', name });
+          this.panel.title = `Sharing with ${name}`;
+        },
+        onEnded: (reason) => {
+          this.post({ type: 'ended', reason, line: this.session?.usageLine() });
+          void this.learn();
+          this.panel.title = `Shared #${this.n} (ended)`;
+          refreshStatus();
+          void vscode.window.showInformationMessage(`Sharing ended: ${reason}. The temporary copy of their project was deleted.`);
+        },
+      },
+    );
+    this.panel.title = `Sharing #${this.n}`;
+    refreshStatus();
+    this.print(`Sharing started. Claude Code: ${claudePath}. Workspace: ${this.session.ws.dir}`);
+    this.post({
+      type: 'connect',
+      relay: rs.relay,
+      sid: rs.sid,
+      token: rs.sharerToken,
+      key: rs.key,
+      exp: rs.exp,
+      invite: rs.invite,
+      budget,
+      sandbox: cfg.get<boolean>('sandbox', true),
+      p2p: cfg.get<boolean>('peerToPeer', true),
+      usage: this.session.usage(),
+    });
+  }
+
+  private html(dist: vscode.Uri): string {
+    const w = this.panel.webview;
+    const nonce = randomBytes(16).toString('base64');
+    const script = w.asWebviewUri(vscode.Uri.joinPath(dist, 'sharer.js'));
+    const style = w.asWebviewUri(vscode.Uri.joinPath(dist, 'webview.css'));
+    return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${w.cspSource}; script-src 'nonce-${nonce}'; connect-src https: wss: http: ws:;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="${style}"><title>Share my Claude</title></head>
+<body>
+${readFileSync(join(dist.fsPath, 'sharer.html'), 'utf8')}
+<script nonce="${nonce}" src="${script}"></script>
+</body></html>`;
+  }
+}
