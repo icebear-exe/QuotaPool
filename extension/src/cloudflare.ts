@@ -181,8 +181,11 @@ class RelayCreator {
       this.env = { ...process.env, ...this.baseEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
       const version = (await this.exec([nodeCmd, '--version'], { quiet: true, timeoutMs: 20_000 }).catch(() => '')).trim();
       if (version && atLeast(version, MIN_NODE)) {
+        // npm's own JS entry, run with node: no .cmd shim or shell (which break on paths with
+        // spaces on Windows). Falls back to the npm command.
+        const npmCli = [join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js'), join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find((c) => existsSync(c));
         const npm = join(bin, win ? 'npm.cmd' : 'npm');
-        this.npmArgv = [existsSync(npm) ? npm : win ? 'npm.cmd' : 'npm'];
+        this.npmArgv = npmCli ? [nodeCmd, npmCli] : [existsSync(npm) ? npm : win ? 'npm.cmd' : 'npm'];
         this.nodeCmd = nodeCmd;
         this.h.step('node', 'done', `Node.js ${version}`);
         return;
@@ -665,12 +668,16 @@ class RelayCreator {
   private exec(argv: string[], o: { cwd?: string; quiet?: boolean; timeoutMs: number; onOutput?: (s: string) => void }): Promise<string> {
     return new Promise((resolve, reject) => {
       if (this.o.signal.aborted) return reject(new SetupError('Cancelled.', undefined, 'cancelled'));
-      const [cmd, ...args] = argv;
+      const [cmd, ...rawArgs] = argv;
       const win = process.platform === 'win32';
-      const p = spawn(cmd, args, {
+      const viaShell = win && /\.(cmd|bat)$/i.test(cmd);
+      // cmd.exe splits on spaces: quote anything with spaces when a shell is involved.
+      const q = (a: string) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+      const args = viaShell ? rawArgs.map(q) : rawArgs;
+      const p = spawn(viaShell ? q(cmd) : cmd, args, {
         cwd: o.cwd,
         env: this.env,
-        shell: win && /\.(cmd|bat)$/i.test(cmd),
+        shell: viaShell,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: !win,
       });

@@ -18,7 +18,7 @@ process.on('exit', kill);
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
 
-const relay = spawn('npx', ['wrangler', 'dev', '--port', '8787', '--ip', '127.0.0.1'], { cwd: 'relay', stdio: 'inherit' });
+const relay = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'dev', '--port', '8787', '--ip', '127.0.0.1'], { cwd: 'relay', stdio: 'inherit' });
 procs.push(relay);
 for (let i = 0; ; i++) {
   try {

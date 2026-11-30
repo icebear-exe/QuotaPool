@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      # Local relay (wrangler dev), mock sharer and headless recipient: P2P, relay-only,
+      # wrap up, chat only, limits used up, ending mid-task, crash cleanup.
+      - name: End-to-end
+        run: npm run test:e2e
+
+      # "Create my relay" against a fake wrangler and a mock Cloudflare API:
+      # retries, login codes, new accounts, cancel, errors. No Cloudflare account used.
+      - name: Relay setup
+        run: node dist/relay-setup-test.mjs
+
+      # The extension package builds the same on every OS.
+      - name: Package
+        run: npm run package

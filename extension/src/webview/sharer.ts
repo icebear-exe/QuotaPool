@@ -71,6 +71,12 @@ window.addEventListener('message', (e) => {
       budgetIn.value = String(m.budget);
       if ([...minutesIn.options].some((o) => o.value === String(m.minutes))) minutesIn.value = String(m.minutes);
       $('relayHost').textContent = m.relay || 'not set';
+      if (m.noSandbox) {
+        $('sandboxNote').hidden = false;
+        $('sandboxNote').textContent = m.windows
+          ? "On Windows, Claude Code can't sandbox commands, so a dialog asks you to Allow each command Claude wants to run. File edits stay inside the temporary copy."
+          : 'The command sandbox is off (setting quotapool.sandbox), so a dialog asks you to Allow each command Claude wants to run.';
+      }
       break;
     case 'relay':
       $('relayHost').textContent = m.host || 'not set';

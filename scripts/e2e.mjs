@@ -56,14 +56,14 @@ async function runCase(name, { recipientFlag = null, scenario = 'end', agentArgs
   // E2E_SHARE=<percent>: share that much of the 5-hour plan limit instead of dollars.
   if (process.env.E2E_SHARE && !extra.length) agentArgs.push('--share', process.env.E2E_SHARE);
   if (!real) agentArgs.push('--mock');
-  const agent = start('node', agentArgs, { env: { ...process.env, ...agentEnv } });
+  const agent = start(process.execPath, agentArgs, { env: { ...process.env, ...agentEnv } });
   const agentExit = new Promise((r) => agent.on('exit', r));
   let agentOut = '';
   agent.stdout.on('data', (d) => (agentOut += d));
   agent.stderr.on('data', (d) => (agentOut += d));
 
   const env = { ...process.env, ...agentEnv, E2E_SCENARIO: scenario, ...(real ? {} : { E2E_EXPECT_MOCK: '1' }) };
-  const test = start('node', ['dist/e2e.mjs', inviteFile, project, ...(recipientFlag ? [recipientFlag] : [])], { env });
+  const test = start(process.execPath, ['dist/e2e.mjs', inviteFile, project, ...(recipientFlag ? [recipientFlag] : [])], { env });
   let out = '';
   test.stdout.on('data', (d) => process.stdout.write(`  ${d}`.replace(/\n(?=.)/g, '\n  ')));
   test.stderr.on('data', (d) => (out += d));
@@ -84,7 +84,7 @@ async function runCase(name, { recipientFlag = null, scenario = 'end', agentArgs
 }
 
 const relayDir = 'relay';
-const relay = start('npx', ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1'], { cwd: relayDir });
+const relay = start(process.execPath, [join(process.cwd(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'dev', '--port', String(PORT), '--ip', '127.0.0.1'], { cwd: relayDir });
 let relayLog = '';
 relay.stdout.on('data', (d) => (relayLog += d));
 relay.stderr.on('data', (d) => (relayLog += d));

@@ -79,6 +79,11 @@ async function queryPlanLimits(q: Query): Promise<PlanLimits> {
  * Read the sharer's plan limits without starting a task: a Claude Code process is
  * started with no prompt, asked for /usage data, then stopped. No tokens are used.
  */
+/** Claude Code's command sandbox runs on macOS and Linux (incl. WSL), not native Windows. */
+export function sandboxSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'linux';
+}
+
 export async function readPlanLimits(loadSdk: () => Promise<SdkModule>, claudePath?: string, timeoutMs = 20_000): Promise<PlanLimits | null> {
   return withIdleQuery(loadSdk, claudePath, queryPlanLimits, timeoutMs);
 }
@@ -223,7 +228,12 @@ export class ClaudeEngine implements Engine {
   /** Learned from finished tasks: USD per price-weighted token. */
   private usdPerToken: number | null = null;
 
-  constructor(private o: ClaudeEngineOptions) {}
+  constructor(private o: ClaudeEngineOptions) {
+    // Claude Code's sandbox (Seatbelt / bubblewrap) doesn't exist on native Windows. Asking for
+    // it there could leave commands unsandboxed yet auto-allowed, so turn it off explicitly:
+    // every command then needs the sharer's approval instead.
+    if (o.sandbox && !sandboxSupported()) this.o = { ...o, sandbox: false };
+  }
 
   /** Settled cost plus an estimate for the task still running. */
   spentUsd(): number {

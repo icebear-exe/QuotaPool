@@ -43,7 +43,7 @@ await writeFile(join(project, 'README.md'), '# Test project\n');
 await writeFile(join(project, 'src', 'index.js'), 'export const add = (a, b) => a + b;\n');
 
 // Local relay with its own state.
-const relay = spawn('npx', ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', join(root, 'relay-state')], {
+const relay = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', join(root, 'relay-state')], {
   cwd: 'relay',
   stdio: 'ignore',
 });

@@ -2,6 +2,7 @@
 //
 //   quotapool share --relay https://<your-relay>.workers.dev [--minutes 120] [--budget 5]
 
+import { sandboxSupported } from './runner';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
 import { Link } from '../../shared/link';
 import { Header } from '../../shared/protocol';
@@ -158,7 +159,8 @@ async function main(): Promise<void> {
   console.log(
     `Allocation: ${args.share ? `${args.share}% of your 5-hour Claude limit` : args.budget > 0 ? `$${args.budget.toFixed(2)} of estimated usage` : 'no limit'}`,
   );
-  console.log(`Sandbox: ${args.sandbox ? 'on' : 'OFF (you approve each command)'}`);
+  const sandboxOn = args.sandbox && sandboxSupported();
+  console.log(`Sandbox: ${sandboxOn ? 'on' : args.sandbox ? 'not available on Windows (you approve each command)' : 'OFF (you approve each command)'}`);
   console.log('Type "status", "stop" or "end" here. Ctrl+C also ends the session.\n');
   if (args.inviteFile) await import('node:fs/promises').then((f) => f.writeFile(args.inviteFile!, rs.invite));
 

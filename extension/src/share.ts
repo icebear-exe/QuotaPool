@@ -7,13 +7,13 @@ import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Header, Message } from '../../shared/protocol';
 import { SharerSession, createRelaySession } from '../../agent/src/session';
-import { SdkModule, readPlanLimits } from '../../agent/src/runner';
+import { SdkModule, readPlanLimits, sandboxSupported } from '../../agent/src/runner';
 import type { PlanLimits } from '../../shared/protocol';
 import { ensureSdk } from './sdk';
 import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, setSharingInfo } from './relay';
@@ -86,14 +86,31 @@ async function findClaude(): Promise<string | null> {
     '/opt/homebrew/bin/claude',
     '/usr/local/bin/claude',
     join(home, '.npm-global', 'bin', 'claude'),
+    // Windows: the native installer, then npm's global shim.
+    join(home, '.local', 'bin', 'claude.exe'),
     join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
   ];
-  for (const c of candidates) if (existsSync(c)) return c;
-  return new Promise((resolve) =>
-    execFile(process.platform === 'win32' ? 'where' : 'which', ['claude'], (err, stdout) =>
-      resolve(err ? null : stdout.split(/\r?\n/)[0].trim() || null),
-    ),
+  for (const c of candidates) if (existsSync(c)) return resolveWindowsShim(c);
+  const found = await new Promise<string | null>((resolve) =>
+    execFile(process.platform === 'win32' ? 'where' : 'which', ['claude'], (err, stdout) => {
+      if (err) return resolve(null);
+      const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      // `where` can list an extensionless shell script first; prefer what Windows can start.
+      resolve(lines.find((l) => /\.(exe|cmd)$/i.test(l)) ?? lines[0] ?? null);
+    }),
   );
+  return found ? resolveWindowsShim(found) : null;
+}
+
+/**
+ * npm installs `claude.cmd` on Windows, a batch shim Node can't start directly. Point at
+ * the real program behind it (the bundled claude.exe, or cli.js run with node).
+ */
+export function resolveWindowsShim(p: string): string {
+  if (!/\.(cmd|ps1)$/i.test(p)) return p;
+  const pkg = join(dirname(p), 'node_modules', '@anthropic-ai', 'claude-code');
+  for (const c of [join(pkg, 'bin', 'claude.exe'), join(pkg, 'cli.js')]) if (existsSync(c)) return c;
+  return p;
 }
 
 class SharePanel {
@@ -187,6 +204,9 @@ class SharePanel {
         const cfg = vscode.workspace.getConfiguration('quotapool');
         this.post({
           type: 'defaults',
+          // Native Windows has no command sandbox: each command is approved in a dialog instead.
+          noSandbox: !sandboxSupported() || !vscode.workspace.getConfiguration('quotapool').get<boolean>('sandbox', true),
+          windows: process.platform === 'win32',
           budget: cfg.get<number>('defaultBudgetUsd', 5),
           minutes: cfg.get<number>('defaultMinutes', 120),
           relay: configuredRelay(),
