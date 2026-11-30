@@ -10,24 +10,19 @@ and the changes land in yours.
 
 Open the Command Palette: **⌘ Cmd + Shift + P** on Mac, **Ctrl + Shift + P** on Windows/Linux.
 
-**1. Connect a relay (once)**
-The relay passes encrypted messages between the two of you. **Both must use the same relay URL.**
-- **Create my relay**: click it, then **Allow** on the Cloudflare page. Takes up to 5 minutes, free.
-- **Already have a relay URL?** Paste it, then **Connect**.
+**Share your Claude** (needs Claude Code logged in)
+1. Run *QuotaPool: Share my Claude*
+2. First time only, pick a relay: **Create my relay** (click **Allow** on the Cloudflare page, up to 5 minutes, free) or paste a relay URL. Then **Done, continue**
+3. Set the % with the slider, then **Start sharing**
+4. **Copy invite** and send it privately, with your relay URL if they don't have it yet
 
-It opens on first launch. Later: Command Palette → *QuotaPool: Set up or change relay*.
+**Use someone's Claude**
+1. Run *QuotaPool: Join a shared Claude session*
+2. First time only: paste the sharer's relay URL, **Connect**, then **Done, continue**
+3. Paste the invite, then **Join session**
+4. Ask Claude anything; changes land in your project
 
-**2. Share your Claude** (needs Claude Code logged in)
-1. Command Palette → *QuotaPool: Share my Claude*
-2. Set the % with the slider, then **Start sharing**
-3. **Copy invite** and send it privately
-
-**3. Use someone's Claude**
-1. Command Palette → *QuotaPool: Join a shared Claude session*
-2. Paste the invite, then **Join session**
-3. Ask Claude anything; changes land in your project
-
-Copy your relay URL anytime: click **QuotaPool** in the status bar → *Copy relay URL*.
+Both of you must use the same relay URL. Copy yours anytime: click **QuotaPool** in the status bar → *Copy relay URL*.
 
 ## Features
 
