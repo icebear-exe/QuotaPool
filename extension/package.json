@@ -2,7 +2,7 @@
   "name": "quotapool",
   "displayName": "QuotaPool",
   "description": "Hit your Claude limit mid-flow? Borrow someone else's. QuotaPool lets anyone share spare Claude quota with you: chat or code on their plan from your own VS Code, while Claude works on their machine and the changes land in yours.",
-  "version": "0.12.5",
+  "version": "0.12.6",
   "publisher": "icebear-py",
   "license": "MIT",
   "icon": "icon.png",

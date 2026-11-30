@@ -886,6 +886,12 @@ function finish(text: string): void {
     ? ` ${pendingFiles} change(s) are waiting under Files changed: review and apply them before you close this panel.`
     : '';
   note(`${text}${used}${files} Your project's copy has been deleted from ${sharers()} machine.`, 'ended');
+  const chai = el('div', 'chai');
+  const btn = el('button', 'chai-btn', '☕ Buy me a chai');
+  btn.type = 'button';
+  btn.dataset.support = '';
+  chai.append(el('span', '', 'Did QuotaPool save your flow?'), btn);
+  append(chai);
   setStatus('offline', 'Session ended');
   usageLeft.textContent = 'Session ended.';
   updateComposer();

@@ -490,10 +490,12 @@ button.link.text-link { font-family: inherit; font-size: inherit; }
 /* "Click again to end": the armed state of a two-step button. */
 button.armed { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); border-color: var(--vscode-inputValidation-errorBorder, #be1100); color: var(--vscode-foreground); }
 
-/* Tip jar link: quiet, at the bottom of a page. */
-.chai { margin: 12px 0 0; font-size: 12px; }
-.chai-link { color: var(--muted) !important; }
-.chai-link:hover { color: var(--vscode-textLink-foreground) !important; }
+/* Tip jar: a warm, visible button (not a grey footnote). */
+.chai { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; font-size: 12px; }
+.chai > span { color: var(--vscode-foreground); }
+button.chai-btn { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 5px; border: 1px solid #d97706; background: #f59e0b; color: #1f1300; cursor: pointer; }
+button.chai-btn:hover { background: #fbbf24; }
+button.chai-btn:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
 
 /* The saved relay URL, shown in full so it can be read and copied. */
 .relay-current code, .relay-line code { user-select: all; word-break: break-all; }
