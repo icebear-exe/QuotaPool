@@ -8,53 +8,26 @@ and the changes land in yours.
 
 ## Quick start
 
-There are two roles. The **sharer** has Claude quota to spare. The **recipient** wants to use
-it. Both install QuotaPool.
+Open the Command Palette: **⌘ Cmd + Shift + P** on Mac, **Ctrl + Shift + P** on Windows/Linux.
 
-### 1. Connect to a relay (once)
+**1. Connect a relay (once)**
+The relay passes encrypted messages between the two of you. **Both must use the same relay URL.**
+- **Create my relay**: click it, then **Allow** on the Cloudflare page. Takes up to 5 minutes, free.
+- **Already have a relay URL?** Paste it, then **Connect**.
 
-The two computers can't reach each other directly over the internet, so they meet at a
-**relay**: a tiny server that passes messages between them. Everything is encrypted before
-it leaves your computer, so the relay only ever sees scrambled bytes. QuotaPool doesn't run
-a server of its own: the relay is one of you.
+It opens on first launch. Later: Command Palette → *QuotaPool: Set up or change relay*.
 
-**Both of you must use the same relay URL.** One person creates it and sends the URL; the
-other pastes it. The relay setup opens the first time QuotaPool starts. To see or copy
-your relay URL later (to send it to someone), click the **QuotaPool** status bar item →
-*Copy relay URL*, or run *QuotaPool: Show or copy my relay URL*. Change it from the same
-menu → *Change relay*.
+**2. Share your Claude** (needs Claude Code logged in)
+1. Command Palette → *QuotaPool: Share my Claude*
+2. Set the % with the slider, then **Start sharing**
+3. **Copy invite** and send it privately
 
-- **Create my relay**: deploys the relay to your own free Cloudflare account in up to
-  5 minutes. You need Node.js. A Cloudflare page opens: log in (or sign up free) and click
-  **Allow**; everything else is automatic. At the end you get a URL like
-  `https://quotapool-relay.<you>.workers.dev`. Send it to the other person.
-- **Already have a relay URL?** Paste the one you were sent and click **Connect**.
+**3. Use someone's Claude**
+1. Command Palette → *QuotaPool: Join a shared Claude session*
+2. Paste the invite, then **Join session**
+3. Ask Claude anything; changes land in your project
 
-You can also enter your name here (optional). The other person sees it: "Rahul asked…",
-"3% of Rahul's limit used".
-
-### 2. Share (sharer)
-
-Claude Code must be installed and logged in (run `claude` once in a terminal).
-
-1. Run **QuotaPool: Share my Claude** from the Command Palette.
-2. Pick how much to share with the slider: a % of your **5-hour limit**, read live from
-   Claude Code. The bar shows what you've used, what you share and what you keep, with an
-   estimate of how many tasks that covers. On an API key you share a $ amount instead.
-3. Pick a duration and click **Start sharing**, then **Copy invite** and send it privately.
-   Anyone with the invite can join until the session ends.
-4. Watch Claude work in the panel. **Stop current task** or **End session** at any time.
-
-### 3. Join (recipient)
-
-1. Run **QuotaPool: Join a shared Claude session** and paste the invite.
-2. Choose whether to share the open folder, or untick it to just chat (no files leave
-   your computer). Optionally continue one of your own Claude sessions that ran out.
-3. Ask Claude anything. Its changes are applied to your project as they arrive, each with
-   **Undo**. The side panel shows how much of the shared limit is left.
-
-If your relay isn't the one in the invite, you're shown both URLs and can switch to the
-invite's relay in one click.
+Copy your relay URL anytime: click **QuotaPool** in the status bar → *Copy relay URL*.
 
 ## Features
 

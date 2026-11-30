@@ -15,7 +15,7 @@
 //   itself until the name exists.
 
 import { ChildProcess, execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -24,6 +24,16 @@ import { delimiter, dirname, join } from 'node:path';
 export const WRANGLER_VERSION = '4.168.0';
 export const DEFAULT_WORKER_NAME = 'quotapool-relay';
 export const NODE_DOWNLOAD = 'https://nodejs.org/en/download';
+/** What wrangler needs (its package.json "engines"). */
+export const MIN_NODE = 'v22.12.0';
+
+/** True when version a (e.g. "v22.14.0") is at least b. */
+export function atLeast(a: string, b: string): boolean {
+  const pa = a.replace(/^v/, '').split('.').map(Number);
+  const pb = b.replace(/^v/, '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return true;
+}
 
 /** Pre-filled "create API token" page (Workers edit + read the account), for the token fallback. */
 export const TOKEN_PAGE =
@@ -75,6 +85,8 @@ export interface CreatorOptions {
   wranglerCmd?: string[];
   /** Tests: Cloudflare API base URL. */
   apiBase?: string;
+  /** Tests: download Node.js even when one is installed. */
+  forceNodeDownload?: boolean;
   /** Tests: shorter waits. */
   timing?: Partial<typeof TIMING>;
 }
@@ -159,31 +171,100 @@ class RelayCreator {
       this.h.step('node', 'done');
       return;
     }
-    const npx = await findNpx();
-    if (!npx)
-      throw new SetupError('Node.js is needed to create a relay. Install it (the LTS version), then click Try again.', {
-        label: 'Download Node.js',
-        url: NODE_DOWNLOAD,
-      });
-    const bin = dirname(npx);
     const win = process.platform === 'win32';
-    this.env = { ...process.env, ...this.baseEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
-    const node = join(bin, win ? 'node.exe' : 'node');
-    const nodeCmd = existsSync(node) ? node : 'node';
-    const version = (await this.exec([nodeCmd, '--version'], { quiet: true, timeoutMs: 20_000 }).catch(() => '')).trim();
-    const major = Number(version.replace(/^v/, '').split('.')[0]);
-    if (major && major < 20)
-      throw new SetupError(`Your Node.js is version ${major}; Cloudflare's tool needs 20 or newer. Update it, then click Try again.`, {
-        label: 'Download Node.js',
-        url: NODE_DOWNLOAD,
-      });
-    this.npm = join(bin, win ? 'npm.cmd' : 'npm');
-    if (!existsSync(this.npm)) this.npm = win ? 'npm.cmd' : 'npm';
-    this.nodeCmd = nodeCmd;
-    this.h.step('node', 'done', version ? `Node.js ${version}` : undefined);
+    // 1. The user's own Node.js, if it's new enough for wrangler.
+    const npx = this.o.forceNodeDownload ? null : await findNpx();
+    if (npx) {
+      const bin = dirname(npx);
+      const node = join(bin, win ? 'node.exe' : 'node');
+      const nodeCmd = existsSync(node) ? node : 'node';
+      this.env = { ...process.env, ...this.baseEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
+      const version = (await this.exec([nodeCmd, '--version'], { quiet: true, timeoutMs: 20_000 }).catch(() => '')).trim();
+      if (version && atLeast(version, MIN_NODE)) {
+        const npm = join(bin, win ? 'npm.cmd' : 'npm');
+        this.npmArgv = [existsSync(npm) ? npm : win ? 'npm.cmd' : 'npm'];
+        this.nodeCmd = nodeCmd;
+        this.h.step('node', 'done', `Node.js ${version}`);
+        return;
+      }
+      this.h.log(version ? `Your Node.js is ${version}; Cloudflare's tool needs ${MIN_NODE} or newer. Using a private copy instead.` : 'Your Node.js did not answer. Using a private copy instead.');
+    }
+    // 2. Missing or too old: download Node.js just for this (not installed system-wide).
+    const own = await this.downloadNode();
+    this.nodeCmd = own.node;
+    this.npmArgv = [own.node, own.npmCli];
+    this.env = { ...process.env, ...this.baseEnv(), PATH: `${dirname(own.node)}${delimiter}${process.env.PATH ?? ''}` };
+    this.h.step('node', 'done', `Node.js ${own.version} (private copy, removed after setup)`);
   }
 
-  private npm = 'npm';
+  /**
+   * Downloads the current Node.js LTS from nodejs.org into the extension's storage,
+   * checks it against nodejs.org's SHA-256 list, and unpacks it. Nothing is installed on
+   * the system; it's deleted with wrangler once the relay exists.
+   */
+  private async downloadNode(): Promise<{ node: string; npmCli: string; version: string }> {
+    const win = process.platform === 'win32';
+    const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : '';
+    const os = win ? 'win' : process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : '';
+    if (!arch || !os)
+      throw new SetupError(`Node.js ${MIN_NODE} or newer is needed, and it can't be downloaded automatically for this computer. Install it, then click Try again.`, {
+        label: 'Download Node.js',
+        url: NODE_DOWNLOAD,
+      });
+    const base = join(this.o.storageDir, 'node');
+    const paths = (root: string) =>
+      win
+        ? { node: join(root, 'node.exe'), npmCli: join(root, 'node_modules', 'npm', 'bin', 'npm-cli.js') }
+        : { node: join(root, 'bin', 'node'), npmCli: join(root, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js') };
+    // Already downloaded (e.g. Try again after a later step failed).
+    if (existsSync(base))
+      for (const v of readdirSync(base)) {
+        const p = paths(join(base, v));
+        if (existsSync(join(base, v, '.ok')) && existsSync(p.node) && existsSync(p.npmCli)) return { ...p, version: v };
+      }
+
+    this.h.step('node', 'active', 'Node.js not found or too old. Downloading a private copy (one time, about 50 MB)…');
+    let result: { node: string; npmCli: string; version: string } | undefined;
+    await this.retry('node', 'Downloading Node.js', async () => {
+      const dist = 'https://nodejs.org/dist';
+      const index = (await (await fetch(`${dist}/index.json`, { signal: AbortSignal.timeout(30_000) })).json()) as { version: string; lts: string | false }[];
+      const release = index.find((r) => r.lts && atLeast(r.version, MIN_NODE));
+      if (!release) throw new Error('no Node.js LTS release found');
+      const v = release.version;
+      const file = `node-${v}-${os}-${arch}.${win ? 'zip' : 'tar.gz'}`;
+      const sums = await (await fetch(`${dist}/${v}/SHASUMS256.txt`, { signal: AbortSignal.timeout(30_000) })).text();
+      const want = sums.split('\n').find((l) => l.trim().endsWith(`  ${file}`))?.split(/\s+/)[0];
+      if (!want) throw new Error(`no checksum for ${file}`);
+      const res = await fetch(`${dist}/${v}/${file}`, { signal: AbortSignal.timeout(10 * 60_000) });
+      if (!res.ok) throw new Error(`nodejs.org answered ${res.status}`);
+      const data = Buffer.from(await res.arrayBuffer());
+      if (createHash('sha256').update(data).digest('hex') !== want) throw new SetupError('The Node.js download was damaged (checksum mismatch). Click Try again.', { label: 'Try again', retry: true });
+      // Unpack next to its final place, then move it in one step.
+      await mkdir(base, { recursive: true });
+      const tmp = join(base, `.tmp-${process.pid}-${Date.now()}`);
+      await mkdir(tmp, { recursive: true });
+      try {
+        const archive = join(tmp, file);
+        await writeFile(archive, data);
+        // tar ships with macOS, Linux and Windows 10+ (it also reads .zip there).
+        await this.exec(['tar', '-xf', archive, '-C', tmp], { quiet: true, timeoutMs: 5 * 60_000 });
+        await rm(archive, { force: true });
+        const root = join(tmp, file.replace(/\.(zip|tar\.gz)$/, ''));
+        const p = paths(root);
+        if (!existsSync(p.node) || !existsSync(p.npmCli)) throw new Error('the Node.js download was missing files');
+        await writeFile(join(root, '.ok'), v);
+        const final = join(base, v);
+        await rm(final, { recursive: true, force: true });
+        await rename(root, final);
+        result = { ...paths(final), version: v };
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => {});
+      }
+    }, (text) => isTransient(text) || /fetch|missing files|checksum/i.test(text));
+    return result!;
+  }
+
+  private npmArgv: string[] = ['npm'];
   private nodeCmd = 'node';
 
   private baseEnv(): NodeJS.ProcessEnv {
@@ -223,7 +304,7 @@ class RelayCreator {
       const tmp = join(base, `.tmp-${process.pid}-${Date.now()}`);
       await mkdir(tmp, { recursive: true });
       await writeFile(join(tmp, 'package.json'), '{"private":true}');
-      const args = [this.npm, 'install', `wrangler@${WRANGLER_VERSION}`, '--no-audit', '--no-fund', '--no-save', '--loglevel=error', '--prefix', tmp];
+      const args = [...this.npmArgv, 'install', `wrangler@${WRANGLER_VERSION}`, '--no-audit', '--no-fund', '--no-save', '--loglevel=error', '--prefix', tmp];
       // A broken or root-owned ~/.npm cache is common; a private cache sidesteps it.
       if (privateCache) args.push('--cache', join(base, 'npm-cache'));
       try {
@@ -636,9 +717,12 @@ class FlowUnavailable extends Error {}
  * in wrangler's own config folder, so it survives this.
  */
 export async function removeTool(storageDir: string): Promise<void> {
-  const dir = join(storageDir, 'wrangler');
-  if (!storageDir || !existsSync(dir)) return;
-  await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  if (!storageDir) return;
+  // wrangler, and the private Node.js downloaded when the user's was missing or too old.
+  for (const name of ['wrangler', 'node']) {
+    const dir = join(storageDir, name);
+    if (existsSync(dir)) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
 }
 
 /** Finds the URL and code in `wrangler login --device` output. */

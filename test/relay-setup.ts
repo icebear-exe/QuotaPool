@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
-import { createRelay, CreatorHooks, LoginCode, parseDeviceCode, SetupError, WRANGLER_VERSION } from '../extension/src/cloudflare';
+import { existsSync, readFileSync } from 'node:fs';
+import { atLeast, createRelay, CreatorHooks, LoginCode, parseDeviceCode, removeTool, SetupError, WRANGLER_VERSION } from '../extension/src/cloudflare';
 
 let failed = 0;
 function check(name: string, ok: unknown, detail = ''): void {
@@ -108,6 +108,7 @@ async function fakeTests(): Promise<void> {
     const c = parseDeviceCode('please visit:\n\n  https://dash.cloudflare.com/oauth2/device/verify\n\nand enter the code:\n\n  kQVpdjvk\n\nYou have 5 minutes');
     return c?.code === 'kQVpdjvk' && c.url === 'https://dash.cloudflare.com/oauth2/device/verify?user_code=kQVpdjvk';
   })());
+  check('Node.js version check (wrangler needs 22.12+)', atLeast('v22.12.0', 'v22.12.0') && atLeast('v24.1.0', 'v22.12.0') && !atLeast('v22.11.9', 'v22.12.0') && !atLeast('v20.18.0', 'v22.12.0'));
   check('a login link on another site is ignored', parseDeviceCode('https://evil.example/oauth2/device/verify\nand enter the code:\n  abcd1234\n') === null);
 
   let r = await fake('ok', { liveAfter: 2 });
@@ -173,7 +174,8 @@ async function realTests(): Promise<void> {
   const ac = new AbortController();
   const t0 = Date.now();
   let err: SetupError | undefined;
-  await createRelay({ storageDir: storage, workerJs: worker, signal: ac.signal, isLive, hooks: hooks(seen, () => setTimeout(() => ac.abort(), 500)) }).catch(
+  // Forces the private Node.js download, as for someone with no (or too old) Node.js.
+  await createRelay({ storageDir: storage, workerJs: worker, signal: ac.signal, isLive, forceNodeDownload: true, hooks: hooks(seen, () => setTimeout(() => ac.abort(), 500)) }).catch(
     (e) => (err = e),
   );
   if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
@@ -182,6 +184,11 @@ async function realTests(): Promise<void> {
   check(`real: wrangler ${WRANGLER_VERSION} installed from npm`, installed, `${Math.round((Date.now() - t0) / 1000)}s`);
   check('real: Cloudflare gives a device code (no localhost)', seen.codes[0] && /^https:\/\/dash\.cloudflare\.com\/oauth2\/device\/verify\?user_code=/.test(seen.codes[0].url), seen.codes[0]?.url);
   check('real: Cancel stops the login', err?.kind === 'cancelled', err?.message);
+  const nodeStep = seen.steps.find((x) => x.startsWith('node:done'));
+  check('real: Node.js missing/too old: a private copy is downloaded and verified', /private copy/.test(nodeStep ?? ''), nodeStep);
+  check('real: wrangler installs and runs on that Node.js', installed && seen.codes.length > 0);
+  await removeTool(storage);
+  check('real: the private Node.js and wrangler are removed afterwards', !existsSync(join(storage, 'node')) && !existsSync(join(storage, 'wrangler')));
 
   if (process.env.DEPLOY) {
     const name = `quotapool-selftest-${Date.now().toString(36)}`;
