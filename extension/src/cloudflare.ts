@@ -15,6 +15,7 @@
 //   itself until the name exists.
 
 import { ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -72,6 +73,8 @@ export interface CreatorOptions {
   isLive(url: string): Promise<boolean>;
   /** Tests: run this argv prefix instead of the installed wrangler (skips installing it). */
   wranglerCmd?: string[];
+  /** Tests: Cloudflare API base URL. */
+  apiBase?: string;
   /** Tests: shorter waits. */
   timing?: Partial<typeof TIMING>;
 }
@@ -89,7 +92,8 @@ const TIMING = {
   subdomainPollMs: 15_000,
   subdomainWaitMs: 10 * 60_000,
   livePollMs: 4_000,
-  liveWaitMs: 6 * 60_000,
+  /** A brand-new workers.dev name can take several minutes to resolve. */
+  liveWaitMs: 10 * 60_000,
 };
 
 export class SetupError extends Error {
@@ -400,6 +404,9 @@ class RelayCreator {
     await mkdir(this.dir, { recursive: true });
     await copyFile(this.o.workerJs, join(this.dir, 'worker.js'));
     await writeFile(join(this.dir, 'wrangler.toml'), relayToml(this.o.workerName ?? DEFAULT_WORKER_NAME));
+    // New accounts have no workers.dev address yet: give them one first, no page to visit.
+    let hasSubdomain = await this.ensureSubdomain(account);
+    this.h.step('deploy', 'active', 'Uploading the relay to your account…');
     const subdomainUntil = Date.now() + this.t.subdomainWaitMs;
     let openedOnboarding = false;
     let reloggedIn = false;
@@ -413,18 +420,23 @@ class RelayCreator {
         if (this.o.signal.aborted || e instanceof SetupError) throw e;
         const text = (e as Error).message;
         if (NO_SUBDOMAIN.test(text)) {
-          // New accounts need a free workers.dev name once. Open the page and keep trying.
-          const page = `https://dash.cloudflare.com/${account.id}/workers/onboarding`;
+          // Still no workers.dev address: try registering one again, once.
+          if (!hasSubdomain) {
+            hasSubdomain = await this.ensureSubdomain(account);
+            if (hasSubdomain) continue;
+          }
+          // Last resort: Cloudflare creates the address when its Workers page is first opened.
+          const page = `https://dash.cloudflare.com/${account.id}/workers-and-pages`;
           if (!openedOnboarding) {
             openedOnboarding = true;
             this.h.openUrl(page);
           }
           if (Date.now() > subdomainUntil)
-            throw new SetupError('Cloudflare still needs a workers.dev name for your account. Pick one on the Cloudflare page, then click Try again.', {
+            throw new SetupError("Cloudflare hasn't created a workers.dev address for your account yet. Open its Workers page once, then click Try again.", {
               label: 'Open the page',
               url: page,
             });
-          this.h.step('deploy', 'active', 'One time only: pick any free workers.dev name on the Cloudflare page that opened. This continues by itself.');
+          this.h.step('deploy', 'active', "One time only: Cloudflare's Workers page opened to finish setting up your account. Nothing to pick there; this continues by itself.");
           await this.sleep(this.t.subdomainPollMs);
           continue;
         }
@@ -450,10 +462,70 @@ class RelayCreator {
     }
   }
 
+  /**
+   * Makes sure the account has a workers.dev address (needed for the relay's URL). If it has
+   * none, registers a random one (`quotapool-xxxxxx`): nothing personal, since it's public.
+   * Returns false when it couldn't tell or couldn't register; deploying then decides.
+   */
+  private async ensureSubdomain(account: Account): Promise<boolean> {
+    const token = this.o.apiToken ?? (await this.authToken());
+    if (!token) return false;
+    const api = async (path: string, init?: RequestInit) => {
+      let res: { success?: boolean; result?: { subdomain?: string } | null; errors?: { code: number; message: string }[] } = {};
+      await this.retry('deploy', 'Talking to Cloudflare', async () => {
+        const r = await fetch(`${this.o.apiBase ?? 'https://api.cloudflare.com/client/v4'}${path}`, {
+          ...init,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (r.status >= 500 || r.status === 429) throw new Error(`Cloudflare API ${r.status}`);
+        res = (await r.json().catch(() => ({}))) as typeof res;
+      });
+      return res;
+    };
+    const code = (r: { errors?: { code: number }[] }, c: number) => !!r.errors?.some((e) => e.code === c);
+    try {
+      const cur = await api(`/accounts/${account.id}/workers/subdomain`);
+      if (cur.success && cur.result?.subdomain) return true;
+      if (!code(cur, 10007)) return false;
+      this.h.step('deploy', 'active', 'Your Cloudflare account has no workers.dev address yet. Creating one for you…');
+      for (let i = 0; i < 5; i++) {
+        const name = `quotapool-${randomBytes(4).toString('hex').slice(0, 6)}`;
+        const avail = await api(`/accounts/${account.id}/workers/subdomains/${name}`);
+        if (code(avail, 10031)) continue; // taken by someone else
+        const put = await api(`/accounts/${account.id}/workers/subdomain`, { method: 'PUT', body: JSON.stringify({ subdomain: name }) });
+        if (put.success) {
+          this.h.log(`Created your workers.dev address: ${put.result?.subdomain ?? name}.workers.dev`);
+          return true;
+        }
+        if (!code(put, 10031)) {
+          this.h.log(`Couldn't create a workers.dev address: ${put.errors?.map((e) => e.message).join('; ') || 'unknown error'}`);
+          return false;
+        }
+      }
+      return false;
+    } catch (e) {
+      if (this.o.signal.aborted || e instanceof SetupError) throw e;
+      this.h.log(`Couldn't check the workers.dev address: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
+  /** The Cloudflare token wrangler is logged in with (never logged or shown). */
+  private async authToken(): Promise<string | undefined> {
+    try {
+      const out = await this.exec([...this.wrangler, 'auth', 'token', '--json'], { quiet: true, timeoutMs: this.t.commandTimeoutMs });
+      const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)) as { token?: string };
+      return j.token || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   // ------------------------------------------------------------ 5. Live
 
   private async live(url: string): Promise<void> {
-    this.h.step('live', 'active', 'Cloudflare is getting your relay ready. This usually takes under 2 minutes.');
+    this.h.step('live', 'active', 'Cloudflare is getting your relay ready. This can take up to 5 minutes for a new account.');
     const until = Date.now() + this.t.liveWaitMs;
     while (!(await this.o.isLive(url))) {
       if (Date.now() > until)

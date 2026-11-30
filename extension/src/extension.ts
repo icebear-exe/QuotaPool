@@ -200,6 +200,9 @@ class Session {
       case 'support':
         await vscode.commands.executeCommand('quotapool.support');
         break;
+      case 'copyText':
+        await vscode.env.clipboard.writeText(String(m.text ?? ''));
+        break;
       case '__testState':
         this.webviewState = m.state ?? {};
         break;
@@ -215,6 +218,7 @@ class Session {
           levels: LEVELS,
           level: this.ctx.globalState.get<ContextLevel>(LEVEL_KEY, 'balanced'),
           autoApply: this.autoApply,
+          relay: configuredRelay(),
           test: !!process.env.QUOTAPOOL_TEST,
           myName: myName(),
           sharerName: (() => {

@@ -78,10 +78,10 @@ export function refreshStatus(): void {
   const { count, usedUsd } = sharingInfo();
   if (count) {
     statusItem.text = `$(broadcast) Sharing with ${count} · $${usedUsd.toFixed(2)}`;
-    statusItem.tooltip = `QuotaPool: ${count} active session${count === 1 ? '' : 's'} on ${relayHost(relay)}`;
+    statusItem.tooltip = `QuotaPool: ${count} active session${count === 1 ? '' : 's'}\nRelay: ${relay}`;
   } else if (relay) {
     statusItem.text = '$(broadcast) QuotaPool';
-    statusItem.tooltip = `QuotaPool · relay: ${relayHost(relay)}`;
+    statusItem.tooltip = `QuotaPool\nRelay: ${relay}\nClick for the menu (copy the relay URL, share, join…)`;
   } else {
     statusItem.text = '$(broadcast) Set up QuotaPool';
     statusItem.tooltip = 'QuotaPool: connect to a relay to start';
@@ -101,6 +101,11 @@ let waiters: ((url: string | undefined) => void)[] = [];
 export function openRelaySetup(ctx: vscode.ExtensionContext, reason?: string, suggest?: string): void {
   if (panel) panel.reveal(reason, suggest);
   else panel = new RelaySetupPanel(ctx, reason, suggest);
+}
+
+async function copyRelay(relay: string): Promise<void> {
+  await vscode.env.clipboard.writeText(relay);
+  void vscode.window.setStatusBarMessage(`$(check) Copied ${relay}`, 3000);
 }
 
 /** Checks a relay and makes it yours. Returns an error message, or '' when switched. */
@@ -134,6 +139,18 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
   ctx.subscriptions.push(
     statusItem,
     vscode.commands.registerCommand('quotapool.setupRelay', () => openRelaySetup(ctx)),
+    vscode.commands.registerCommand('quotapool.showRelay', async () => {
+      const relay = configuredRelay();
+      if (!relay) return openRelaySetup(ctx);
+      const pick = await vscode.window.showInformationMessage(
+        `Your relay URL: ${relay}`,
+        { detail: 'Send it to the people you share with. They paste it under "Already have a relay URL?".' },
+        'Copy',
+        'Change relay',
+      );
+      if (pick === 'Copy') await copyRelay(relay);
+      else if (pick === 'Change relay') openRelaySetup(ctx);
+    }),
     vscode.commands.registerCommand('quotapool.support', () => vscode.env.openExternal(vscode.Uri.parse(SUPPORT_URL))),
     vscode.commands.registerCommand('quotapool.setName', async () => {
       const name = await vscode.window.showInputBox({
@@ -151,7 +168,7 @@ export function registerRelay(ctx: vscode.ExtensionContext, out: vscode.OutputCh
         { label: '$(broadcast) Share my Claude', description: 'start a new session', run: () => vscode.commands.executeCommand('quotapool.share') },
         { label: '$(plug) Join a shared session', description: 'paste an invite', run: () => vscode.commands.executeCommand('quotapool.join') },
         ...(relay
-          ? [{ label: '$(copy) Copy relay URL', description: relayHost(relay), run: () => vscode.env.clipboard.writeText(relay) }]
+          ? [{ label: '$(copy) Copy relay URL', description: relay, detail: 'Send it to the people you share with', run: () => copyRelay(relay) }]
           : []),
         { label: relay ? '$(gear) Change relay' : '$(gear) Set up relay', run: () => openRelaySetup(ctx) },
         { label: '$(person) Your name', description: myName() || 'not set', run: () => vscode.commands.executeCommand('quotapool.setName') },

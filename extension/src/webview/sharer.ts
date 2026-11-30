@@ -254,6 +254,11 @@ function renderUsdEstimate(): void {
   usdEstimate.textContent = `${tasks >= 1 ? `About ${tasks} typical task${tasks === 1 ? '' : 's'}` : 'Less than one typical task'} (${guess()}).`;
 }
 $('changeRelay').addEventListener('click', () => vscode.postMessage({ type: 'changeRelay' }));
+$('copyMyRelay').addEventListener('click', () => {
+  vscode.postMessage({ type: 'copyText', text: $('relayHost').textContent });
+  $('copyMyRelay').textContent = 'Copied';
+  setTimeout(() => ($('copyMyRelay').textContent = 'Copy'), 1500);
+});
 copyBtn.addEventListener('click', () => vscode.postMessage({ type: 'copy' }));
 $('copyRelay').addEventListener('click', () => {
   vscode.postMessage({ type: 'copyText', text: $('inviteRelay').textContent });

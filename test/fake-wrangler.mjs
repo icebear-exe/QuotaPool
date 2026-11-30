@@ -14,6 +14,12 @@ const fail = (msg) => {
   process.exit(1);
 };
 
+if (cmd === 'auth' && args[0] === 'token') {
+  save();
+  console.log(JSON.stringify({ type: 'oauth', token: 'fake-token' }));
+  process.exit(0);
+}
+
 if (cmd === 'whoami') {
   const i = n('whoami');
   if (s === 'transient' && i <= 2) fail('fetch failed');
@@ -63,6 +69,8 @@ if (cmd === 'deploy') {
   const i = n('deploy');
   if (s === 'transient' && i === 1) fail('A request to the Cloudflare API failed. 503 Service Unavailable');
   if (s === 'subdomain' && i <= 2) fail('You need to register a workers.dev subdomain before publishing to workers.dev');
+  // Brand-new account: deploying fails until the mock Cloudflare API registered a name.
+  if (s === 'nosub' && !st.sub) fail('You need to register a workers.dev subdomain before publishing to workers.dev');
   if (s === 'reauth' && i === 1) {
     st.loggedIn = false;
     fail('Authentication error [code: 10000]');

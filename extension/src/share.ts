@@ -16,7 +16,7 @@ import { SharerSession, createRelaySession } from '../../agent/src/session';
 import { SdkModule, readPlanLimits } from '../../agent/src/runner';
 import type { PlanLimits } from '../../shared/protocol';
 import { ensureSdk } from './sdk';
-import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, relayHost, setSharingInfo } from './relay';
+import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, setSharingInfo } from './relay';
 
 // A real dynamic import (the bundler must not turn it into require()).
 const nativeImport = new Function('u', 'return import(u)') as (u: string) => Promise<SdkModule>;
@@ -123,7 +123,7 @@ class SharePanel {
       refreshStatus();
     });
     this.watch = vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('quotapool.relayUrl') && !this.started) this.post({ type: 'relay', host: relayHost(configuredRelay()) });
+      if (e.affectsConfiguration('quotapool.relayUrl') && !this.started) this.post({ type: 'relay', host: configuredRelay() });
     });
   }
 
@@ -189,7 +189,7 @@ class SharePanel {
           type: 'defaults',
           budget: cfg.get<number>('defaultBudgetUsd', 5),
           minutes: cfg.get<number>('defaultMinutes', 120),
-          relay: relayHost(configuredRelay()),
+          relay: configuredRelay(),
           p2p: cfg.get<boolean>('peerToPeer', true),
         });
         this.webviewReady = true;

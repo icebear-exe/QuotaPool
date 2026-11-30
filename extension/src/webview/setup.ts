@@ -39,6 +39,7 @@ nameIn.addEventListener('change', saveName);
 let action: { label: string; url?: string; retry?: boolean } | undefined;
 let doneUrl = '';
 let tokenPage = '';
+let currentUrl = '';
 let usingToken = false;
 
 // Login code (Cloudflare's device login) and the API-token fallback.
@@ -137,7 +138,8 @@ window.addEventListener('message', (e) => {
         reasonEl.hidden = false;
       }
       if (m.current) {
-        currentEl.textContent = `Connected to ${m.current}. Pick another relay below to change it.`;
+        currentUrl = m.current;
+        $('currentText').textContent = `Your relay: ${m.current}. Pick another one below to change it.`;
         currentEl.hidden = false;
         urlIn.value = m.current;
       }
@@ -257,3 +259,8 @@ $('copyUrl').addEventListener('click', () => {
   setTimeout(() => ($('copyUrl').textContent = 'Copy'), 1500);
 });
 $('close').addEventListener('click', () => vscode.postMessage({ type: 'close' }));
+$('copyCurrent').addEventListener('click', () => {
+  vscode.postMessage({ type: 'copy', text: currentUrl });
+  $('copyCurrent').textContent = 'Copied';
+  setTimeout(() => ($('copyCurrent').textContent = 'Copy'), 1500);
+});

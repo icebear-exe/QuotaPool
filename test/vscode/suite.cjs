@@ -45,7 +45,7 @@ async function scenario() {
   await until('leftover wrangler to be removed', () => !fs.existsSync(tool), 10_000).catch(() => null);
   check('leftover Cloudflare tool is removed at startup (frees ~270 MB)', !fs.existsSync(tool));
   const cmds = await vscode.commands.getCommands(true);
-  for (const c of ['quotapool.share', 'quotapool.join', 'quotapool.setupRelay', 'quotapool.setName', 'quotapool.menu'])
+  for (const c of ['quotapool.share', 'quotapool.join', 'quotapool.setupRelay', 'quotapool.setName', 'quotapool.menu', 'quotapool.showRelay', 'quotapool.support'])
     check(`command ${c}`, cmds.includes(c));
 
   // 2. First run: the relay setup opens by itself.

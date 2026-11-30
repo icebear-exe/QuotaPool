@@ -19,11 +19,13 @@ it leaves your computer, so the relay only ever sees scrambled bytes. QuotaPool 
 a server of its own: the relay is one of you.
 
 **Both of you must use the same relay URL.** One person creates it and sends the URL; the
-other pastes it. The relay setup opens the first time QuotaPool starts; change it later
-from the **QuotaPool** status bar item → *Change relay*.
+other pastes it. The relay setup opens the first time QuotaPool starts. To see or copy
+your relay URL later (to send it to someone), click the **QuotaPool** status bar item →
+*Copy relay URL*, or run *QuotaPool: Show or copy my relay URL*. Change it from the same
+menu → *Change relay*.
 
-- **Create my relay**: deploys the relay to your own free Cloudflare account in about
-  2 minutes. You need Node.js. A Cloudflare page opens: log in (or sign up free) and click
+- **Create my relay**: deploys the relay to your own free Cloudflare account in up to
+  5 minutes. You need Node.js. A Cloudflare page opens: log in (or sign up free) and click
   **Allow**; everything else is automatic. At the end you get a URL like
   `https://quotapool-relay.<you>.workers.dev`. Send it to the other person.
 - **Already have a relay URL?** Paste the one you were sent and click **Connect**.
@@ -68,7 +70,7 @@ invite's relay in one click.
   the share last longer.
 - **Chat only**: join without sending any files.
 - **Several sessions at once** per sharer, each with its own invite and limit.
-- **Your own relay in 2 minutes**: one click deploys it to your free Cloudflare account.
+- **Your own relay in up to 5 minutes**: one click deploys it to your free Cloudflare account.
   There's no QuotaPool server in between: traffic goes peer-to-peer, or through your own
   relay, end-to-end encrypted either way.
 

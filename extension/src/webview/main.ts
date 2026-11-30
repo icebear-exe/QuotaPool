@@ -127,6 +127,7 @@ window.addEventListener('message', (e) => {
       selectedLevel = m.level ?? 'balanced';
       autoApply = m.autoApply !== false;
       autoApplyIn.checked = autoApply;
+      $('myRelay').textContent = m.relay || 'not set';
       testMode = !!m.test;
       $('pendingActions').hidden = autoApply;
       myName = cleanName(m.myName);
@@ -205,6 +206,12 @@ function runTestAction(action: string, text?: string): void {
   });
 }
 vscode.postMessage({ type: 'ready' });
+
+$('copyMyRelay').addEventListener('click', () => {
+  vscode.postMessage({ type: 'copyText', text: $('myRelay').textContent });
+  $('copyMyRelay').textContent = 'Copied';
+  setTimeout(() => ($('copyMyRelay').textContent = 'Copy'), 1500);
+});
 
 // "Buy me a chai" links: the extension opens the page.
 document.addEventListener('click', (e) => {

@@ -7,9 +7,12 @@
 //                                              login, checks it answers, then deletes it
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { createRelay, CreatorHooks, LoginCode, parseDeviceCode, SetupError, WRANGLER_VERSION } from '../extension/src/cloudflare';
 
 let failed = 0;
@@ -50,6 +53,31 @@ async function fake(scenario: string, o: { loggedIn?: boolean; liveAfter?: numbe
   const seen: Seen = { steps: [], codes: [], opened: [], logs: [] };
   const ac = new AbortController();
   let polls = 0;
+  // Mock Cloudflare API: "nosub" accounts have no workers.dev name until one is PUT.
+  const api: string[] = [];
+  const server = createServer((req, res) => {
+    const st = JSON.parse(readFileSync(state, 'utf8'));
+    api.push(`${req.method} ${req.url}`);
+    const send = (status: number, body: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (req.headers.authorization !== 'Bearer fake-token') return send(403, { success: false, errors: [{ code: 10000, message: 'auth' }] });
+    if (req.method === 'GET' && /\/workers\/subdomain$/.test(req.url!))
+      return scenario === 'nosub' && !st.sub
+        ? send(404, { success: false, errors: [{ code: 10007, message: 'no subdomain' }] })
+        : send(200, { success: true, result: { subdomain: 'me' } });
+    if (req.method === 'GET' && /\/workers\/subdomains\//.test(req.url!)) return send(404, { success: false, errors: [{ code: 10032, message: 'available' }] });
+    if (req.method === 'PUT') {
+      let body = '';
+      req.on('data', (d) => (body += d)).on('end', () => {
+        st.sub = JSON.parse(body).subdomain;
+        writeFileSync(state, JSON.stringify(st));
+        send(200, { success: true, result: { subdomain: st.sub } });
+      });
+      return;
+    }
+    send(404, {});
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const apiBase = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const t0 = Date.now();
   let result: string | undefined;
   let error: SetupError | undefined;
@@ -61,14 +89,16 @@ async function fake(scenario: string, o: { loggedIn?: boolean; liveAfter?: numbe
       hooks: hooks(seen, () => o.abortOnCode && setTimeout(() => ac.abort(), 200)),
       isLive: async () => ++polls > (o.liveAfter ?? 0),
       wranglerCmd: [process.execPath, resolve('test/fake-wrangler.mjs')],
+      apiBase,
       timing: FAST,
     });
   } catch (e) {
     error = e as SetupError;
   }
+  server.close();
   const calls = JSON.parse(execFileSync(process.execPath, ['-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(state)},'utf8'))`]).toString());
   await rm(dir, { recursive: true, force: true });
-  return { result, error, seen, calls, ms: Date.now() - t0 };
+  return { result, error, seen, calls, api, ms: Date.now() - t0 };
 }
 
 async function fakeTests(): Promise<void> {
@@ -103,8 +133,13 @@ async function fakeTests(): Promise<void> {
   r = await fake('denied');
   check('declined login: clear error with Try again', r.error?.message.includes('declined') && r.error.action?.retry === true, r.error?.message);
 
+  r = await fake('nosub', { loggedIn: true });
+  const put = r.api.find((x) => x.startsWith('PUT '));
+  check('new account: a workers.dev name is created automatically (nothing to pick)', r.result === url && !!put && r.calls.deploy === 1 && r.seen.opened.length === 0, r.error?.message ?? JSON.stringify(r.api));
+  check('the name is random, not personal', /^quotapool-[0-9a-f]{6}$/.test(String(r.calls.sub)), String(r.calls.sub));
+
   r = await fake('subdomain', { loggedIn: true });
-  check('no workers.dev name yet: page opens once, deploy continues by itself', r.result === url && r.calls.deploy === 3 && r.seen.opened.filter((u) => u.includes('/workers/onboarding')).length === 1, JSON.stringify(r.calls));
+  check('no workers.dev name yet: page opens once, deploy continues by itself', r.result === url && r.calls.deploy === 3 && r.seen.opened.filter((u) => u.includes('/workers-and-pages')).length === 1, JSON.stringify(r.calls));
 
   r = await fake('reauth', { loggedIn: true });
   check('expired saved login: logs in again and deploys', r.result === url && r.calls.login === 1 && r.calls.deploy === 2, r.error?.message);

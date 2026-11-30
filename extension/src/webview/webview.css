@@ -494,3 +494,6 @@ button.armed { background: var(--vscode-inputValidation-errorBackground, #5a1d1d
 .chai { margin: 12px 0 0; font-size: 12px; }
 .chai-link { color: var(--muted) !important; }
 .chai-link:hover { color: var(--vscode-textLink-foreground) !important; }
+
+/* The saved relay URL, shown in full so it can be read and copied. */
+.relay-current code, .relay-line code { user-select: all; word-break: break-all; }
