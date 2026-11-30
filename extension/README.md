@@ -19,11 +19,15 @@ Open the Command Palette: **⌘ Cmd + Shift + P** on Mac, **Ctrl + Shift + P** o
 **Use someone's Claude**
 1. Run *QuotaPool: Join a shared Claude session*
 2. First time only: paste the sharer's relay URL, **Connect**, then **Done, continue**
-3. Paste the invite (the `qp1_…` code), then **Continue**. If it's for a different relay, click **Switch to the invite's relay and continue**
+3. Paste the invite (the `qp1_…` code), then **Continue**
 4. Choose to share this folder or just chat, then **Join session**
 5. Ask Claude anything; changes land in your project
 
-Both of you must use the same relay URL. Copy yours anytime: click **QuotaPool** in the status bar → *Copy relay URL*.
+**Change or copy your relay**
+Both of you must use the same relay URL, so you may need to switch.
+- Change: Command Palette → *QuotaPool: Set up or change relay*
+- Copy: status bar **QuotaPool** → *Copy relay URL*
+- An invite for a different relay? Join shows **Switch to the invite's relay and continue**
 
 ## Features
 
