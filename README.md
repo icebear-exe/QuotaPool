@@ -104,7 +104,6 @@ npm run package               # quotapool.vsix
   task counts too.
 - STUN only; strict NATs fall back to the relay.
 - Messages lost during a reconnect aren't replayed.
-- Sharing a personal Claude subscription may conflict with Anthropic's terms.
 
 ## Support
 

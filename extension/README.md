@@ -117,8 +117,12 @@ to you, and the session ends. Your applied changes stay, with Undo.
 **Can the relay read my code?** No. Everything is encrypted on your computer with a key
 that's only in the invite. The relay passes along bytes it can't read.
 
-**Is sharing a Claude subscription allowed?** It may conflict with Anthropic's terms for
-personal plans. Check them before sharing beyond your own machines.
+**Can the sharer stop at any time?** Yes. *Stop current task* stops Claude right away, and
+*End session* ends it for both sides. The recipient still gets the changes made so far.
+
+**What if a direct connection isn't possible?** Nothing changes for you: on strict networks
+(office firewalls, some hotspots) traffic simply stays on the relay, still end-to-end
+encrypted.
 
 ## Support
 
