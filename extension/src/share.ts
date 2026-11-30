@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Header, Message } from '../../shared/protocol';
 import { SharerSession, createRelaySession } from '../../agent/src/session';
-import { SdkModule, readPlanLimits, sandboxSupported } from '../../agent/src/runner';
+import { SdkModule, readPlanLimits, sandboxSupported, readAccount, ClaudeAccount } from '../../agent/src/runner';
 import type { PlanLimits } from '../../shared/protocol';
 import { ensureSdk } from './sdk';
 import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, setSharingInfo } from './relay';
@@ -102,7 +102,20 @@ async function findClaude(): Promise<string | null> {
       resolve(lines.find((l) => /\.(exe|cmd)$/i.test(l)) ?? lines[0] ?? null);
     }),
   );
-  return found ? resolveWindowsShim(found) : null;
+  if (found) return resolveWindowsShim(found);
+  // No terminal install: Anthropic's Claude Code extension ships the same program and login.
+  return bundledClaude();
+}
+
+/** The claude program inside the installed Claude Code VS Code extension, if any. */
+function bundledClaude(): string | null {
+  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  for (const ext of vscode.extensions.all) {
+    if (ext.id.toLowerCase() !== 'anthropic.claude-code') continue;
+    const p = join(ext.extensionPath, 'resources', 'native-binary', exe);
+    if (existsSync(p)) return p;
+  }
+  return null;
 }
 
 /**
@@ -203,6 +216,9 @@ class SharePanel {
 
   private async onMessage(m: { type: string; [k: string]: any }): Promise<void> {
     switch (m.type) {
+      case 'recheck':
+        await this.sendLimits();
+        break;
       case 'ready': {
         const cfg = vscode.workspace.getConfiguration('quotapool');
         this.post({
@@ -266,13 +282,30 @@ class SharePanel {
     this.post({ type: 'limits', loading: true });
     const claudePath = await findClaude();
     let limits: PlanLimits | null = null;
+    let account: ClaudeAccount | null = null;
     if (claudePath) {
       try {
         const sdkUrl = pathToFileURL(await ensureSdk(this.ctx, this.print)).href;
-        limits = await readPlanLimits(() => nativeImport(sdkUrl), claudePath).catch(() => null);
+        const load = () => nativeImport(sdkUrl);
+        account = await readAccount(load, claudePath).catch(() => null);
+        if (account?.loggedIn) limits = await readPlanLimits(load, claudePath).catch(() => null);
       } catch (e) {
         this.print((e as Error).message);
       }
+    }
+    // Sharing needs a logged-in Claude: without one there's nothing to share.
+    const mock = !!process.env.QUOTAPOOL_TEST_MOCK;
+    if (!mock && !account?.loggedIn) {
+      this.post({
+        type: 'limits',
+        loading: false,
+        blocked: !claudePath
+          ? 'Claude Code was not found on this computer. Install Claude Code (or the Claude Code extension) and sign in, then click Check again.'
+          : account
+            ? "Claude Code isn't logged in on this computer. Run claude in a terminal and log in (or sign in in the Claude Code extension), then click Check again."
+            : "Couldn't check your Claude login. Make sure Claude Code starts and is logged in, then click Check again.",
+      });
+      return;
     }
     const ppt = this.ctx.globalState.get<Learned>(PPT_KEY);
     const usd = this.ctx.globalState.get<Learned>(USD_KEY);
@@ -284,6 +317,7 @@ class SharePanel {
       pointsPerTask: ppt?.value ?? DEFAULT_PPT[limits?.plan ?? ''] ?? 3,
       usdPerTask: usd?.value ?? DEFAULT_USD_PER_TASK,
       learned: !!(limits?.available ? ppt : usd),
+      account: account?.label ?? '',
     });
   }
 
@@ -317,6 +351,12 @@ class SharePanel {
       throw new Error(
         'Claude Code was not found on this computer. Install it and log in (run `claude` once in a terminal), or set "QuotaPool: Claude Path" in Settings.',
       );
+    if (!process.env.QUOTAPOOL_TEST_MOCK) {
+      this.post({ type: 'progress', text: 'Checking your Claude login…' });
+      const sdkUrl0 = pathToFileURL(await ensureSdk(this.ctx, this.print)).href;
+      const acct = await readAccount(() => nativeImport(sdkUrl0), claudePath).catch(() => null);
+      if (!acct?.loggedIn) throw new Error("Claude Code isn't logged in on this computer. Log in first (run claude in a terminal), then try again.");
+    }
 
     this.post({ type: 'progress', text: 'Creating the session…' });
     // A full relay (503) or too many starts (429) comes back with a readable message.

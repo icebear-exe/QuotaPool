@@ -179,7 +179,10 @@ function onLimits(m: {
   pointsPerTask?: number;
   usdPerTask?: number;
   learned?: boolean;
+  blocked?: string;
+  account?: string;
 }): void {
+  $('blockedBox').hidden = true;
   if (m.loading) {
     limitsReady = false;
     startBtn.disabled = true;
@@ -188,9 +191,23 @@ function onLimits(m: {
     limitsNote.textContent = 'Checking your Claude limits…';
     return;
   }
+  if (m.blocked) {
+    // No Claude, or not logged in: nothing to share, so Start stays off.
+    limitsReady = false;
+    startBtn.disabled = true;
+    progress.textContent = '';
+    limitsNote.hidden = true;
+    planBox.hidden = true;
+    usdBox.hidden = true;
+    $('blockedBox').hidden = false;
+    $('blockedText').textContent = m.blocked;
+    return;
+  }
   limitsReady = true;
   startBtn.disabled = false;
   progress.textContent = '';
+  $('accountLine').hidden = !m.account;
+  $('accountLine').textContent = m.account ? `Sharing from Claude account: ${m.account}` : '';
   est = { pointsPerTask: m.pointsPerTask ?? 3, usdPerTask: m.usdPerTask ?? 0.4, learned: !!m.learned };
   const l = m.limits;
   five = l?.available ? l.fiveHour : undefined;
@@ -267,6 +284,7 @@ function renderUsdEstimate(): void {
   const tasks = Math.floor(b / est.usdPerTask);
   usdEstimate.textContent = `${tasks >= 1 ? `About ${tasks} typical task${tasks === 1 ? '' : 's'}` : 'Less than one typical task'} (${guess()}).`;
 }
+$('recheck').addEventListener('click', () => vscode.postMessage({ type: 'recheck' }));
 $('changeRelay').addEventListener('click', () => vscode.postMessage({ type: 'changeRelay' }));
 $('copyMyRelay').addEventListener('click', () => {
   vscode.postMessage({ type: 'copyText', text: $('relayHost').textContent });

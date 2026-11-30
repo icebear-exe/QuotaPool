@@ -2,7 +2,7 @@
 //
 //   quotapool share --relay https://<your-relay>.workers.dev [--minutes 120] [--budget 5]
 
-import { sandboxSupported } from './runner';
+import { readAccount, sandboxSupported } from './runner';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
 import { Link } from '../../shared/link';
 import { Header } from '../../shared/protocol';
@@ -99,6 +99,15 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const log = (...m: unknown[]) => args.verbose && console.error('[agent]', ...m);
 
+  // Sharing needs a logged-in Claude Code (checked before a session is created).
+  if (!args.mock) {
+    const acct = await readAccount(() => import('@anthropic-ai/claude-agent-sdk'), args.claudePath).catch(() => null);
+    if (!acct?.loggedIn) {
+      console.error(acct ? 'Claude Code is not logged in. Run claude and log in, then share again.' : 'Could not check the Claude login. Make sure Claude Code is installed and logged in.');
+      process.exit(1);
+    }
+    console.log(`Claude account: ${acct.label}`);
+  }
   const rs = await createRelaySession(args.relay, args.minutes, args.name);
   let link!: Link;
   // Keep messages in order (a big patch must arrive before "end").

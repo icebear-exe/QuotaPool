@@ -6,6 +6,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkCommand } from '../agent/src/guard';
+import { toAccount } from '../agent/src/runner';
 
 const ws = join(tmpdir(), 'qp-1234-abcd');
 const roots = [ws, join(tmpdir(), 'qp-1234-abcd-tmp')];
@@ -75,6 +76,18 @@ for (const cmd of [
   'format D:',
   'net user hacker P@ss /add',
 ]) expect(cmd, true);
+
+// Sharing is only allowed with a logged-in Claude Code (accountInfo() from the SDK).
+const acct = (name: string, info: Parameters<typeof toAccount>[0], loggedIn: boolean) => {
+  const ok = toAccount(info).loggedIn === loggedIn;
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} login check: ${name} → ${loggedIn ? 'can share' : 'blocked'}`);
+};
+acct('logged out', { tokenSource: 'none', apiProvider: 'firstParty' }, false);
+acct('nothing reported', {}, false);
+acct('subscription login', { email: 'a@b.c', subscriptionType: 'Claude Max', apiProvider: 'firstParty' }, true);
+acct('API key', { apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty' }, true);
+acct('Amazon Bedrock', { apiProvider: 'bedrock' }, true);
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

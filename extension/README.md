@@ -10,7 +10,7 @@ and the changes land in yours.
 
 Open the Command Palette: **⌘ Cmd + Shift + P** on Mac, **Ctrl + Shift + P** on Windows/Linux.
 
-**Share your Claude** (needs Claude Code logged in)
+**Share your Claude** (needs Claude Code, or just the Claude Code extension, signed in)
 1. Run *QuotaPool: Share my Claude*
 2. First time only, pick a relay: **Create my relay** (click **Allow** on the Cloudflare page, up to 5 minutes, free) or paste a relay URL. Then **Done, continue**
 3. Set the % with the slider, then **Start sharing**
@@ -77,8 +77,8 @@ its sha512.
 
 ## FAQ
 
-**Does the recipient need a Claude plan?** No. Only the sharer needs Claude Code installed
-and logged in. The recipient only needs VS Code and QuotaPool.
+**Does the recipient need a Claude plan?** No. Only the sharer needs Claude Code (the
+terminal app or just the Claude Code extension), signed in. Sharing is blocked until it is. The recipient only needs VS Code and QuotaPool.
 
 **Does it cost anything?** No. QuotaPool is free, and the relay runs on Cloudflare's free
 plan, where idle sessions cost nothing.

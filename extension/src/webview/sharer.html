@@ -14,6 +14,11 @@
     </p>
     <form id="startForm" class="form">
       <p id="limitsNote" class="muted limits-note">Checking your Claude limits…</p>
+      <div id="blockedBox" class="relay-mismatch" hidden>
+        <p id="blockedText"></p>
+        <div class="row"><button id="recheck" type="button">Check again</button></div>
+      </div>
+      <p id="accountLine" class="muted small" hidden></p>
       <div id="planBox" class="alloc" hidden>
         <div class="limit-head"><span>Your 5-hour limit</span><span id="fiveText" class="muted"></span></div>
         <div class="meter stack" aria-hidden="true"><div id="fiveUsed" class="seg-used"></div><div id="fiveShare" class="seg-share"></div></div>

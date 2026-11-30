@@ -108,6 +108,30 @@ export async function readSupportedModels(loadSdk: () => Promise<SdkModule>, cla
   return withIdleQuery(loadSdk, claudePath, async (q) => toModelChoices(await q.supportedModels()));
 }
 
+export interface ClaudeAccount {
+  loggedIn: boolean;
+  /** "you@example.com · Claude Max", "API key", "Amazon Bedrock"… ('' when logged out). */
+  label: string;
+}
+
+/**
+ * Whether Claude Code on this computer is logged in. Logged out, Claude Code reports
+ * tokenSource "none" and no email, subscription or API key. Cloud providers (Bedrock,
+ * Vertex, …) authenticate outside Claude Code, so they count as logged in.
+ */
+export function toAccount(a: { email?: string; subscriptionType?: string; tokenSource?: string; apiKeySource?: string; apiProvider?: string }): ClaudeAccount {
+  if (a.apiProvider && a.apiProvider !== 'firstParty') return { loggedIn: true, label: a.apiProvider };
+  if (a.email || a.subscriptionType) return { loggedIn: true, label: [a.email, a.subscriptionType].filter(Boolean).join(' · ') };
+  if (a.apiKeySource && a.apiKeySource !== 'none') return { loggedIn: true, label: 'API key' };
+  if (a.tokenSource && a.tokenSource !== 'none') return { loggedIn: true, label: 'logged in' };
+  return { loggedIn: false, label: '' };
+}
+
+/** null when Claude Code couldn't be asked (not started, timed out). */
+export async function readAccount(loadSdk: () => Promise<SdkModule>, claudePath?: string): Promise<ClaudeAccount | null> {
+  return withIdleQuery(loadSdk, claudePath, async (q) => toAccount(await q.accountInfo()));
+}
+
 /** Starts Claude Code with no prompt (no tokens used), asks it something, then stops it. */
 async function withIdleQuery<T>(loadSdk: () => Promise<SdkModule>, claudePath: string | undefined, fn: (q: Query) => Promise<T>, timeoutMs = 20_000): Promise<T | null> {
   const { query } = await loadSdk();
