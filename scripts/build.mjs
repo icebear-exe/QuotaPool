@@ -29,6 +29,13 @@ await Promise.all([
   }),
   build({
     ...common,
+    entryPoints: ['test/guard.ts'],
+    outfile: 'dist/guard-test.mjs',
+    platform: 'node',
+    format: 'esm',
+  }),
+  build({
+    ...common,
     entryPoints: ['test/relay-setup.ts'],
     outfile: 'dist/relay-setup-test.mjs',
     platform: 'node',

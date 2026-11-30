@@ -68,6 +68,9 @@ its sha512.
 - **Sharer**: Claude runs with no project hooks, MCP servers or settings, in Claude Code's
   sandbox (writes limited to the temp copy, `~/.ssh`, `~/.aws`, `~/.claude`… unreadable,
   network allowlist). No transcripts are saved; the copy is deleted when the session ends.
+- **Sharer on Windows** (no sandbox there): commands auto-run through a command guard that
+  blocks anything outside the shared folder, credentials, system changes, uploads and
+  remote scripts, and Claude is told the same rules. Untick *Auto-run* to approve each one.
 - **Recipient**: `.env`, keys, `.git`, `node_modules` and large files are never sent.
 - **Transport**: P2P over DTLS, or AES-GCM through the relay with a key only the two
   sides have (it's in the invite).

@@ -19,6 +19,8 @@ interface Args {
   model?: string;
   claudePath?: string;
   sandbox: boolean;
+  /** Without the sandbox: approve each command instead of running them automatically. */
+  ask: boolean;
   p2p: boolean;
   mock: boolean;
   verbose: boolean;
@@ -33,6 +35,7 @@ function parseArgs(argv: string[]): Args {
     budget: Number(process.env.CLS_BUDGET || 5),
     claudePath: process.env.CLS_CLAUDE_PATH,
     sandbox: true,
+    ask: false,
     p2p: true,
     mock: false,
     verbose: false,
@@ -50,6 +53,7 @@ function parseArgs(argv: string[]): Args {
     else if (k === '--model') a.model = v();
     else if (k === '--claude-path') a.claudePath = v();
     else if (k === '--no-sandbox') a.sandbox = false;
+    else if (k === '--ask') a.ask = true;
     else if (k === '--no-p2p') a.p2p = false;
     else if (k === '--mock') a.mock = true;
     else if (k === '--verbose' || k === '-v') a.verbose = true;
@@ -76,7 +80,9 @@ Options:
                        (default 5, 0 = no limit). Claude stops when it is used up.
   --model <id>         Claude model for the session
   --claude-path <p>    Use this Claude Code executable
-  --no-sandbox         Run commands without the sandbox (you approve each one)
+  --no-sandbox         Run commands without the sandbox (Windows has none). The command
+                       guard still refuses commands outside the shared folder
+  --ask                Without the sandbox: approve each command instead of auto-running
   --allow-domain <d>   Extra domain commands may reach (repeatable)
   --no-p2p             Keep all traffic on the relay (debugging)
   --mock               Do not call Claude; use a test engine
@@ -117,6 +123,7 @@ async function main(): Promise<void> {
       claudePath: args.claudePath,
       loadSdk: () => import('@anthropic-ai/claude-agent-sdk'),
       ask: (q) => sharerConsole.ask(q),
+      autoRun: !args.ask,
       log,
     },
     {
@@ -160,7 +167,8 @@ async function main(): Promise<void> {
     `Allocation: ${args.share ? `${args.share}% of your 5-hour Claude limit` : args.budget > 0 ? `$${args.budget.toFixed(2)} of estimated usage` : 'no limit'}`,
   );
   const sandboxOn = args.sandbox && sandboxSupported();
-  console.log(`Sandbox: ${sandboxOn ? 'on' : args.sandbox ? 'not available on Windows (you approve each command)' : 'OFF (you approve each command)'}`);
+  const how = args.ask ? 'you approve each command' : 'commands auto-run through the command guard';
+  console.log(`Sandbox: ${sandboxOn ? 'on' : args.sandbox ? `not available on Windows (${how})` : `OFF (${how})`}`);
   console.log('Type "status", "stop" or "end" here. Ctrl+C also ends the session.\n');
   if (args.inviteFile) await import('node:fs/promises').then((f) => f.writeFile(args.inviteFile!, rs.invite));
 

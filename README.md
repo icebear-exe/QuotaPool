@@ -81,6 +81,10 @@ node dist/agent.mjs share --relay https://quotapool-relay.<you>.workers.dev --sh
   to the workspace, commands in Claude Code's sandbox (Seatbelt / bubblewrap; credential
   dirs unreadable; network allowlist), minimal env, `persistSession: false`, workspace
   deleted on end, crash or next start.
+- **Sharer without a sandbox** (native Windows, or `quotapool.sandbox` off): commands
+  auto-run through `agent/src/guard.ts`, which refuses absolute/home/`..` paths outside
+  the workspace, credentials, admin, registry, services, installs, uploads and remote
+  scripts. Claude also gets `SAFETY_RULES`. `--ask` (CLI) or unticking *Auto-run* asks per command.
 - **Recipient**: `.env`, keys, `.git`, `node_modules` and large files are never sent; files
   with unsaved edits are never overwritten; every applied change can be undone.
 - **Claude Agent SDK**: not bundled (Anthropic, all rights reserved). Downloaded once from

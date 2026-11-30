@@ -52,6 +52,8 @@ export interface ClaudeEngineOptions {
   loadSdk: () => Promise<SdkModule>;
   /** Ask the sharer to approve a command (only used when the sandbox is off). */
   ask: (question: string) => Promise<boolean>;
+  /** Without the sandbox: run commands without asking (the guard still refuses unsafe ones). */
+  autoRun?: boolean;
   log: (...a: unknown[]) => void;
 }
 
@@ -135,6 +137,8 @@ const DEFAULT_USD_PER_TOKEN: Record<string, number> = { Opus: 5e-6, Sonnet: 3e-6
  * Added to Claude Code's system prompt on the sharer's machine. The project really
  * lives on the recipient's machine; this copy has no secrets, dependencies or services.
  */
+import { checkCommand, SAFETY_RULES } from './guard';
+
 export const REMOTE_CONTEXT = `
 # You are working on someone else's project, on a helper machine
 
@@ -233,6 +237,7 @@ export class ClaudeEngine implements Engine {
     // it there could leave commands unsandboxed yet auto-allowed, so turn it off explicitly:
     // every command then needs the sharer's approval instead.
     if (o.sandbox && !sandboxSupported()) this.o = { ...o, sandbox: false };
+    if (!this.o.sandbox) o.log(`Commands run without the sandbox: ${this.o.autoRun ? 'automatically' : 'after you allow each one'}, through the command guard.`);
   }
 
   /** Settled cost plus an estimate for the task still running. */
@@ -331,6 +336,7 @@ export class ClaudeEngine implements Engine {
           preset: 'claude_code',
           append:
             (this.chatOnly ? CHAT_CONTEXT : REMOTE_CONTEXT + (instructions ? `\n\n# Project instructions from CLAUDE.md\n\n${instructions}` : '')) +
+            `\n\n${SAFETY_RULES}` +
             (this.priorContext ? `\n\n${this.priorContext}` : ''),
         },
         // Chat only: files written here would never reach the user, so answer in replies.
@@ -534,7 +540,19 @@ export class ClaudeEngine implements Engine {
           return { behavior: 'deny', message: 'Commands must run inside the sandbox. Run it again without disabling the sandbox.' };
         return { behavior: 'allow', updatedInput: input };
       }
-      const ok = await this.o.ask(`Run this command from the recipient?\n  $ ${String(input.command)}\nAllow? [y/N] `);
+      // No sandbox (native Windows, or turned off): the guard refuses commands that reach
+      // outside the shared folder or touch the system, before anything runs.
+      const command = String(input.command ?? '');
+      const why = checkCommand(command, ws.roots);
+      if (why) {
+        this.o.log(`blocked command (${why}): ${command}`);
+        return {
+          behavior: 'deny',
+          message: `Blocked: ${why}. This runs on the sharer's computer, so stay inside the current folder and use relative paths. If the user needs this, give them the command to run on their own machine.`,
+        };
+      }
+      if (this.o.autoRun) return { behavior: 'allow', updatedInput: input };
+      const ok = await this.o.ask(`Run this command from the recipient?\n  $ ${command}\nAllow? [y/N] `);
       return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The sharer declined this command.' };
     }
     return { behavior: 'allow', updatedInput: input };

@@ -43,7 +43,10 @@
           <option value="480">8 hours</option>
         </select>
       </label>
-      <p id="sandboxNote" class="relay-rule" hidden></p>
+      <div id="autoRunBox" class="relay-rule" hidden>
+        <label class="check"><input type="checkbox" id="autoRun" checked> <span><strong>Auto-run Claude's commands</strong></span></label>
+        <p id="sandboxNote" class="muted small"></p>
+      </div>
       <p id="formError" class="error" role="alert"></p>
       <div class="row"><button id="start" type="submit" disabled>Start sharing</button><span id="progress" class="muted">Reading your Claude limits…</span></div>
     </form>

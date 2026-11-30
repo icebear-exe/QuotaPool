@@ -43,6 +43,14 @@ const fiveText = $('fiveText');
 const fiveUsed = $('fiveUsed');
 const fiveShare = $('fiveShare');
 const weekText = $('weekText');
+const autoRunIn = $<HTMLInputElement>('autoRun');
+/** Explains what auto-run means without a sandbox (native Windows, or the setting is off). */
+function renderAutoRun(windows: boolean): void {
+  const why = windows ? "Windows has no command sandbox." : 'The command sandbox is off (setting quotapool.sandbox).';
+  $('sandboxNote').textContent = autoRunIn.checked
+    ? `${why} Commands run without asking, but QuotaPool blocks any that reach outside the shared folder, touch credentials or change your system. The folder is deleted when the session ends.`
+    : `${why} A dialog asks you to Allow each command Claude wants to run.`;
+}
 follow(activity);
 
 /** The recipient's display name ('' until they join, or if they gave none). */
@@ -72,10 +80,10 @@ window.addEventListener('message', (e) => {
       if ([...minutesIn.options].some((o) => o.value === String(m.minutes))) minutesIn.value = String(m.minutes);
       $('relayHost').textContent = m.relay || 'not set';
       if (m.noSandbox) {
-        $('sandboxNote').hidden = false;
-        $('sandboxNote').textContent = m.windows
-          ? "On Windows, Claude Code can't sandbox commands, so a dialog asks you to Allow each command Claude wants to run. File edits stay inside the temporary copy."
-          : 'The command sandbox is off (setting quotapool.sandbox), so a dialog asks you to Allow each command Claude wants to run.';
+        $('autoRunBox').hidden = false;
+        autoRunIn.checked = m.autoRun !== false;
+        renderAutoRun(m.windows);
+        autoRunIn.addEventListener('change', () => renderAutoRun(m.windows));
       }
       break;
     case 'relay':
@@ -138,14 +146,14 @@ form.addEventListener('submit', (e) => {
   if (mode === 'plan') {
     showError('');
     startBtn.disabled = true;
-    vscode.postMessage({ type: 'start', mode: 'plan', share: Number(shareIn.value), minutes: Number(minutesIn.value) });
+    vscode.postMessage({ type: 'start', mode: 'plan', share: Number(shareIn.value), minutes: Number(minutesIn.value), autoRun: autoRunIn.checked });
     return;
   }
   const budget = Number(budgetIn.value);
   if (!(budget >= 0) || budgetIn.value.trim() === '') return showError('Enter an allocation of 0 or more.');
   showError('');
   startBtn.disabled = true;
-  vscode.postMessage({ type: 'start', mode: 'usd', budget, minutes: Number(minutesIn.value) });
+  vscode.postMessage({ type: 'start', mode: 'usd', budget, minutes: Number(minutesIn.value), autoRun: autoRunIn.checked });
 });
 budgetIn.addEventListener('input', () => {
   showError('');

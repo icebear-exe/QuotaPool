@@ -40,14 +40,14 @@ export async function sweepStaleWorkspaces(log: (m: string) => void): Promise<nu
     if (!m || !name.includes(tmpdir().replace(/[^a-zA-Z0-9]/g, '-').slice(-12))) continue;
     const pid = Number(m[1]);
     if (pid === process.pid || isAlive(pid)) continue;
-    await rm(join(projects, name), { recursive: true, force: true }).catch(() => {});
+    await rm(join(projects, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => {});
   }
   for (const name of await readdir(tmpdir()).catch(() => [] as string[])) {
     const m = name.match(/^(?:qp|cls)-(\d+)-/);
     if (!m) continue;
     const pid = Number(m[1]);
     if (pid === process.pid || isAlive(pid)) continue;
-    await rm(join(tmpdir(), name), { recursive: true, force: true }).catch(() => {});
+    await rm(join(tmpdir(), name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => {});
     n++;
   }
   if (n) log(`Removed ${n} leftover workspace(s) from earlier sessions.`);
@@ -92,7 +92,7 @@ export class Workspace {
     if (!this.dir) return;
     for (const d of [this.dir, ...this.claudeDirs()]) {
       try {
-        rmSync(d, { recursive: true, force: true });
+        rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
       } catch {}
     }
     this.ready = false;
@@ -216,7 +216,7 @@ export class Workspace {
 
   async destroy(): Promise<void> {
     if (this.dir) {
-      for (const d of [this.dir, ...this.claudeDirs()]) await rm(d, { recursive: true, force: true }).catch(() => {});
+      for (const d of [this.dir, ...this.claudeDirs()]) await rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => {});
     }
     this.ready = false;
   }

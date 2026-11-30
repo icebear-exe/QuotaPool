@@ -19,7 +19,7 @@ import {
   modelFamily,
   totalTokens,
 } from '../../shared/protocol';
-import { CONCLUDE_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule } from './runner';
+import { CONCLUDE_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule, sandboxSupported } from './runner';
 import { Workspace, sweepStaleWorkspaces } from './workspace';
 
 export const WARN_AT = 0.8;
@@ -116,6 +116,8 @@ export interface SharerOptions {
   loadSdk: () => Promise<SdkModule>;
   /** Approve a command when the sandbox is off. */
   ask: (question: string) => Promise<boolean>;
+  /** Without the sandbox: run commands without asking (the command guard still applies). */
+  autoRun?: boolean;
   log?: (...a: unknown[]) => void;
 }
 
@@ -187,6 +189,7 @@ export class SharerSession {
           claudePath: o.claudePath,
           loadSdk: o.loadSdk,
           ask: o.ask,
+          autoRun: o.autoRun,
           log,
         });
     s.expiryTimer = setTimeout(() => void s.shutdown('the session time is up'), Math.max(0, o.exp - Date.now()));
@@ -331,7 +334,7 @@ export class SharerSession {
           v: PROTOCOL_VERSION,
           hasWorkspace: this.ws.ready,
           exp: this.o.exp,
-          sandbox: this.o.sandbox,
+          sandbox: this.o.sandbox && sandboxSupported(),
           model: this.o.model,
           usage: this.usage(),
           models: this.models,

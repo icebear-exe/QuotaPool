@@ -75,6 +75,9 @@ export function disposeShare(): void {
   for (const p of panels) p.destroySync();
 }
 
+/** Remembered choice: auto-run commands when there's no sandbox (default on). */
+const AUTO_RUN_KEY = 'quotapool.autoRun';
+
 /** Find the sharer's Claude Code executable. */
 async function findClaude(): Promise<string | null> {
   const configured = vscode.workspace.getConfiguration('quotapool').get<string>('claudePath', '').trim();
@@ -207,6 +210,7 @@ class SharePanel {
           // Native Windows has no command sandbox: each command is approved in a dialog instead.
           noSandbox: !sandboxSupported() || !vscode.workspace.getConfiguration('quotapool').get<boolean>('sandbox', true),
           windows: process.platform === 'win32',
+          autoRun: this.ctx.globalState.get<boolean>(AUTO_RUN_KEY, true),
           budget: cfg.get<number>('defaultBudgetUsd', 5),
           minutes: cfg.get<number>('defaultMinutes', 120),
           relay: configuredRelay(),
@@ -221,6 +225,7 @@ class SharePanel {
         await this.sendLimits();
         break;
       case 'start':
+        if (typeof m.autoRun === 'boolean') await this.ctx.globalState.update(AUTO_RUN_KEY, m.autoRun);
         await this.start(m.mode === 'plan' ? { share: Number(m.share) } : { budget: Number(m.budget) }, Number(m.minutes));
         break;
       case 'recv':
@@ -331,6 +336,8 @@ class SharePanel {
         sandbox: cfg.get<boolean>('sandbox', true),
         claudePath,
         loadSdk: () => nativeImport(sdkUrl),
+        // Without the sandbox: auto-run (default) or approve each command; the guard applies either way.
+        autoRun: this.ctx.globalState.get<boolean>(AUTO_RUN_KEY, true),
         ask: async (q) =>
           (await vscode.window.showWarningMessage(`The person you share with wants to run a command:\n\n${q}`, { modal: true }, 'Allow')) ===
           'Allow',
