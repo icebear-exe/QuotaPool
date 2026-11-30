@@ -3,3 +3,4 @@ src/**
 **/*.map
 **/*.ts
 .vscodeignore
+media/**

@@ -74,17 +74,7 @@ invite's relay in one click.
 
 ## How it works
 
-```
- Recipient (VS Code)                                Sharer (VS Code)
- ───────────────────                                ──────────────────────────────
- QuotaPool panel  ◀═══ WebRTC P2P (DTLS) ═══▶  QuotaPool panel
-  snapshot + edits                                   └─ Claude Agent SDK → Claude Code
-        ╲                                               sandboxed temp copy of the project
-         ╲  wss · AES-GCM (end-to-end)     ╱
-          ▼                               ▼
-          Your Cloudflare Worker relay: 1 Durable Object per session
-          (signaling + fallback; sees only encrypted bytes)
-```
+![How QuotaPool works: you, the relay and the sharer](https://raw.githubusercontent.com/icebear-exe/QuotaPool/main/extension/media/how-it-works.png)
 
 1. The sharer creates a session on the relay; the invite carries the session id, a token
    and the encryption key.
