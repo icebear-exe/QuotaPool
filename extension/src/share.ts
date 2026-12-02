@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -78,12 +78,37 @@ export function disposeShare(): void {
 /** Remembered choice: auto-run commands when there's no sandbox (default on). */
 const AUTO_RUN_KEY = 'quotapool.autoRun';
 
-/** Find the sharer's Claude Code executable. */
-async function findClaude(): Promise<string | null> {
+export interface ClaudeInstall {
+  path: string;
+  /** e.g. "2.1.322"; '' when it couldn't be read. */
+  version: string;
+  /** Every copy found, newest first (for the Output log). */
+  all: { path: string; version: string }[];
+}
+
+let findCache: { at: number; p: Promise<ClaudeInstall | null> } | null = null;
+
+/**
+ * Find the sharer's Claude Code. A computer often has several copies (native installer,
+ * Homebrew, npm, the VS Code extension's own); an old one only knows old models, so use
+ * the newest, not the first found. The quotapool.claudePath setting always wins.
+ */
+export function findClaude(): Promise<ClaudeInstall | null> {
+  if (findCache && Date.now() - findCache.at < 30_000) return findCache.p;
+  const p = findClaudeNow();
+  findCache = { at: Date.now(), p };
+  return p;
+}
+
+async function findClaudeNow(): Promise<ClaudeInstall | null> {
   const configured = vscode.workspace.getConfiguration('quotapool').get<string>('claudePath', '').trim();
-  if (configured) return existsSync(configured) ? configured : null;
+  if (configured) {
+    if (!existsSync(configured)) return null;
+    const version = await claudeVersion(configured);
+    return { path: configured, version, all: [{ path: configured, version }] };
+  }
   const home = homedir();
-  const candidates = [
+  const listed = [
     join(home, '.local', 'bin', 'claude'),
     join(home, '.claude', 'local', 'claude'),
     '/opt/homebrew/bin/claude',
@@ -92,19 +117,66 @@ async function findClaude(): Promise<string | null> {
     // Windows: the native installer, then npm's global shim.
     join(home, '.local', 'bin', 'claude.exe'),
     join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+    ...(await onPath()),
   ];
-  for (const c of candidates) if (existsSync(c)) return resolveWindowsShim(c);
-  const found = await new Promise<string | null>((resolve) =>
-    execFile(process.platform === 'win32' ? 'where' : 'which', ['claude'], (err, stdout) => {
-      if (err) return resolve(null);
-      const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      // `where` can list an extensionless shell script first; prefer what Windows can start.
-      resolve(lines.find((l) => /\.(exe|cmd)$/i.test(l)) ?? lines[0] ?? null);
+  const bundled = bundledClaude();
+  if (bundled) listed.push(bundled);
+  // One entry per real program (symlinks and shims point at the same one).
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const c of listed) {
+    if (!existsSync(c)) continue;
+    const real = resolveWindowsShim(c);
+    let key = real;
+    try {
+      key = realpathSync(real);
+    } catch {}
+    if (seen.has(key)) continue;
+    seen.add(key);
+    paths.push(real);
+  }
+  if (!paths.length) return null;
+  const all = await Promise.all(paths.map(async (path) => ({ path, version: await claudeVersion(path) })));
+  // Newest first; unreadable versions last; ties keep the search order.
+  const ranked = all.map((c, i) => ({ c, i })).sort((a, b) => cmpVersion(b.c.version, a.c.version) || a.i - b.i).map((x) => x.c);
+  return { ...ranked[0], all: ranked };
+}
+
+/** Every `claude` on PATH (`which -a` / `where`). */
+function onPath(): Promise<string[]> {
+  const [cmd, args] = process.platform === 'win32' ? ['where', ['claude']] : ['which', ['-a', 'claude']];
+  return new Promise((resolve) =>
+    execFile(cmd, args, { timeout: 5000 }, (err, stdout) => {
+      if (err && !stdout) return resolve([]);
+      const lines = String(stdout).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      // `where` can list an extensionless shell script; keep only what Windows can start.
+      resolve(process.platform === 'win32' ? lines.filter((l) => /\.(exe|cmd)$/i.test(l)) : lines);
     }),
   );
-  if (found) return resolveWindowsShim(found);
-  // No terminal install: Anthropic's Claude Code extension ships the same program and login.
-  return bundledClaude();
+}
+
+/** "2.1.322" from `claude --version` (or the npm package's package.json for cli.js). */
+function claudeVersion(p: string): Promise<string> {
+  if (/\.m?js$/i.test(p)) {
+    try {
+      return Promise.resolve(String(JSON.parse(readFileSync(join(dirname(p), 'package.json'), 'utf8')).version ?? ''));
+    } catch {
+      return Promise.resolve('');
+    }
+  }
+  return new Promise((resolve) =>
+    execFile(p, ['--version'], { timeout: 8000, windowsHide: true }, (_err, stdout) => {
+      resolve(String(stdout ?? '').match(/\d+\.\d+\.\d+/)?.[0] ?? '');
+    }),
+  );
+}
+
+export function cmpVersion(a: string, b: string): number {
+  if (!a || !b) return a ? 1 : b ? -1 : 0;
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
 }
 
 /** The claude program inside the installed Claude Code VS Code extension, if any. */
@@ -302,7 +374,13 @@ class SharePanel {
   /** The sharer's real Claude plan limits (or why they can't be read), plus what a task usually costs. */
   private async sendLimits(): Promise<void> {
     this.post({ type: 'limits', loading: true });
-    const claudePath = await findClaude();
+    findCache = null; // "Check again" must look afresh (e.g. after an update).
+    const install = await findClaude();
+    const claudePath = install?.path;
+    if (install) {
+      this.print(`Claude Code ${install.version || '(version unknown)'}: ${install.path}`);
+      for (const o of install.all.slice(1)) this.print(`  also found ${o.version || '(version unknown)'}: ${o.path} (not used, older)`);
+    }
     let limits: PlanLimits | null = null;
     let account: ClaudeAccount | null = null;
     if (claudePath) {
@@ -340,6 +418,7 @@ class SharePanel {
       usdPerTask: usd?.value ?? DEFAULT_USD_PER_TASK,
       learned: !!(limits?.available ? ppt : usd),
       account: account?.label ?? '',
+      claudeVersion: install?.version ?? '',
     });
   }
 
@@ -368,7 +447,8 @@ class SharePanel {
     if (!relay) throw new Error('Connect to a relay first (Change relay).');
 
     this.post({ type: 'progress', text: 'Looking for Claude Code…' });
-    const claudePath = await findClaude();
+    const install = await findClaude();
+    const claudePath = install?.path;
     if (!claudePath)
       throw new Error(
         'Claude Code was not found on this computer. Install it and log in (run `claude` once in a terminal), or set "QuotaPool: Claude Path" in Settings.',
@@ -430,7 +510,7 @@ class SharePanel {
     );
     this.panel.title = `Sharing #${this.n}`;
     refreshStatus();
-    this.print(`Sharing started. Claude Code: ${claudePath}. Workspace: ${this.session.ws.dir}`);
+    this.print(`Sharing started. Claude Code ${install?.version ?? ''}: ${claudePath}. Workspace: ${this.session.ws.dir}`);
     this.post({
       type: 'connect',
       relay: rs.relay,

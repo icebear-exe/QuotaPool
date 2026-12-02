@@ -213,6 +213,7 @@ function onLimits(m: {
   learned?: boolean;
   blocked?: string;
   account?: string;
+  claudeVersion?: string;
 }): void {
   $('blockedBox').hidden = true;
   if (m.loading) {
@@ -238,8 +239,10 @@ function onLimits(m: {
   limitsReady = true;
   startBtn.disabled = false;
   progress.textContent = '';
-  $('accountLine').hidden = !m.account;
-  $('accountLine').textContent = m.account ? `Sharing from Claude account: ${m.account}` : '';
+  const line = [m.account ? `Sharing from Claude account: ${m.account}` : '', m.claudeVersion ? `Claude Code ${m.claudeVersion}` : ''].filter(Boolean).join(' · ');
+  $('accountLine').hidden = !line;
+  $('accountLine').textContent = line;
+  $('accountLine').title = 'The newest Claude Code on this computer is used. Its version decides which models they can pick';
   est = { pointsPerTask: m.pointsPerTask ?? 3, usdPerTask: m.usdPerTask ?? 0.4, learned: !!m.learned };
   const l = m.limits;
   five = l?.available ? l.fiveHour : undefined;
