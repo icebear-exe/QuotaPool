@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { unzipSync, zipSync, Zippable } from 'fflate';
 import ignore, { Ignore } from 'ignore';
-import { PatchFile, isSafeRelativePath } from '../../shared/protocol';
+import { PatchFile, isSafeRelativePath, withZip64 } from '../../shared/protocol';
 
 const MAX_UNZIPPED = 1024 * 1024 * 1024; // 1 GiB guard against zip bombs
 const MAX_FILES = 200_000;
@@ -271,7 +271,7 @@ export class Workspace {
         this.baseline.delete(p);
       }
     }
-    return { files, zip: files.some((f) => f.op === 'write') ? zipSync(z) : new Uint8Array(), skipped };
+    return { files, zip: files.some((f) => f.op === 'write') ? withZip64(zipSync(z), Object.keys(z).length) : new Uint8Array(), skipped };
   }
 
   /** Project instructions (CLAUDE.md) are read as text, never as executable settings. */

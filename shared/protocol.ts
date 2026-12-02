@@ -245,10 +245,14 @@ export class Reassembler {
     const payload = frame.subarray(FRAME_HEADER);
     if (total === 1) return payload;
     let p = this.pending.get(id);
+    // A different message under the same id: the old one was cut off and never finished.
+    if (p && p.total !== total) p = undefined;
     if (!p) {
       if (total > 1_000_000) throw new Error('too many frames');
       p = { total, got: 0, parts: new Array(total) };
       this.pending.set(id, p);
+      // Keep only a few unfinished messages around (cut-off uploads would pile up).
+      if (this.pending.size > 8) this.pending.delete(this.pending.keys().next().value!);
     }
     if (idx >= p.total || p.parts[idx]) return null;
     p.parts[idx] = payload.slice();
@@ -347,4 +351,44 @@ export function isSafeRelativePath(p: string): boolean {
   if (p.includes('\0')) return false;
   const parts = p.split(/[\\/]/);
   return parts.every((x) => x !== '..' && x !== '');
+}
+
+// ---------- zip: more than 65,535 files ----------
+// fflate writes the file count in 16 bits, so a zip of a bigger project lists only
+// (count % 65536) files. Add the standard ZIP64 end records, which carry the full count;
+// fflate's unzip (any version) reads them.
+
+export function withZip64(zip: Uint8Array, count: number): Uint8Array {
+  if (count < 0xffff) return zip;
+  const e = zip.length - 22; // fflate writes no zip comment
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  if (e < 0 || dv.getUint32(e, true) !== 0x06054b50) return zip;
+  const cdSize = dv.getUint32(e + 12, true);
+  const cdOff = dv.getUint32(e + 16, true);
+  const out = new Uint8Array(e + 56 + 20 + 22);
+  out.set(zip.subarray(0, e));
+  const o = new DataView(out.buffer);
+  const big = (at: number, v: number) => o.setBigUint64(at, BigInt(v), true);
+  // ZIP64 end of central directory record
+  o.setUint32(e, 0x06064b50, true);
+  big(e + 4, 44);
+  o.setUint16(e + 12, 45, true);
+  o.setUint16(e + 14, 45, true);
+  big(e + 24, count);
+  big(e + 32, count);
+  big(e + 40, cdSize);
+  big(e + 48, cdOff);
+  // ZIP64 locator
+  const l = e + 56;
+  o.setUint32(l, 0x07064b50, true);
+  big(l + 8, e);
+  o.setUint32(l + 16, 1, true);
+  // classic end record, counts marked "see ZIP64"
+  const c = l + 20;
+  o.setUint32(c, 0x06054b50, true);
+  o.setUint16(c + 8, 0xffff, true);
+  o.setUint16(c + 10, 0xffff, true);
+  o.setUint32(c + 12, cdSize, true);
+  o.setUint32(c + 16, cdOff, true);
+  return out;
 }

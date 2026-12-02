@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { zip as zipAsync, Zippable } from 'fflate';
+import { withZip64 } from '../../shared/protocol';
 import ignore, { Ignore } from 'ignore';
 
 const run = promisify(execFile);
@@ -45,7 +46,9 @@ interface Entry {
 }
 
 const zipFiles = (files: Zippable) =>
-  new Promise<Uint8Array>((resolve, reject) => zipAsync(files, { level: 6 }, (err, data) => (err ? reject(err) : resolve(data))));
+  new Promise<Uint8Array>((resolve, reject) =>
+    zipAsync(files, { level: 6 }, (err, data) => (err ? reject(err) : resolve(withZip64(data, Object.keys(files).length)))),
+  );
 
 export class ProjectMirror {
   private cache = new Map<string, Entry>();

@@ -72,7 +72,11 @@ export class Link {
   private dc: RTCDataChannel | null = null;
   private key!: CryptoKey;
   private reasm = new Reassembler();
-  private nextId = 1;
+  /**
+   * Message ids start at a random number: a rejoining recipient (a new Link) must never
+   * reuse the id of a half-received message from before, or their pieces would be mixed.
+   */
+  private nextId = (Math.random() * 0x7fffffff) >>> 0;
   private closed = false;
   private peerOnline = false;
   private retry = 0;
