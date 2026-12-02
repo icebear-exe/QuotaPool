@@ -75,6 +75,15 @@ node dist/agent.mjs share --relay https://quotapool-relay.<you>.workers.dev --sh
 `--name <name>` · `--allow-domain <d>` · `--no-sandbox` · `--no-p2p` · `-v`. Type `status`,
 `stop` or `end` while sharing.
 
+## Reliability
+
+- Every message carries a sequence number; the receiver delivers in order exactly once and
+  acks. Unacked messages are resent after a reconnect, a P2P ↔ relay switch, or when acks
+  stop for 15 s (checked over the relay, in case the direct channel died silently).
+- While a session is live the sharer's computer is kept from idle sleep (`caffeinate` on
+  macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux), tied to the
+  VS Code process and released when the session ends.
+
 ## Security
 
 - **Sharer**: `settingSources: []` (no project hooks, MCP or settings), file tools limited

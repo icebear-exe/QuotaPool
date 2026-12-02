@@ -46,6 +46,7 @@ async function main(): Promise<void> {
   let n = 0;
   let usage: Usage | null = null;
   let autoId = '';
+  let dropped = false;
   let autoDone = false;
   let limitNotice = false;
   const events: string[] = [];
@@ -113,6 +114,19 @@ async function main(): Promise<void> {
               : `status: ${e.text}`;
       events.push(line);
       console.log(`[${ms()}]   ${line}`);
+      // The connection silently dies mid-task (nothing arrives, nothing errors), then comes
+      // back: the sharer must notice the missing acks and send everything again.
+      if (scenario === 'drop' && !dropped) {
+        dropped = true;
+        const l = link as unknown as { onFrame: (f: Uint8Array) => void };
+        const real = l.onFrame.bind(link);
+        l.onFrame = () => {};
+        console.log(`[${ms()}] dropping everything for 7s`);
+        setTimeout(() => {
+          l.onFrame = real;
+          console.log(`[${ms()}] connection back`);
+        }, 7_000);
+      }
       // End while Claude is still working: its edits so far must still reach us.
       if (scenario === 'midtask' && e.k === 'tool_result' && events.length === 4) {
         console.log(`[${ms()}] ending the session mid-task`);
@@ -150,7 +164,7 @@ async function main(): Promise<void> {
         if (!out?.includes(prompt)) fail('patch did not contain the expected file');
         if (!out.includes('edited locally after snapshot')) fail('local edit did not reach the sharer');
       }
-      if (scenario === 'end') await link.send({ t: 'end', reason: 'test finished' });
+      if (scenario === 'end' || scenario === 'drop') await link.send({ t: 'end', reason: 'test finished' });
       else if (scenario === 'wrap') await sendPrompt('', true);
       else if (scenario === 'budget' || scenario === 'handover') await sendPrompt('second task');
       else if (scenario === 'model') await sendPrompt(process.env.E2E_PROMPT2 || 'Say hi in five words.', false, 'sonnet');
@@ -184,6 +198,7 @@ async function main(): Promise<void> {
         if (!/wrapped up/.test(h.reason)) fail('end reason should say the session was wrapped up');
       }
       if (scenario === 'end' && !/recipient/.test(h.reason)) fail('end reason should say the recipient ended it');
+      if (scenario === 'drop' && !patched['MOCK_OUTPUT.md']) fail('the changes sent while the connection was down never arrived');
       if (scenario === 'midtask' && !patched['MOCK_OUTPUT.md']) fail('changes made before the session ended were not sent');
       console.log(`PASS ${scenario} (${link.isP2P ? 'P2P' : 'relay'}) in ${ms()}`);
       setTimeout(() => {

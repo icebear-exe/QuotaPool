@@ -119,6 +119,15 @@ if (!real) {
     agentArgs: ['--name', 'Rahul'],
     agentEnv: { E2E_EXPECT_NAME: 'Rahul' },
   }));
+  results.push(await runCase('Connection silently drops mid-task: everything is resent', {
+    scenario: 'drop',
+    agentEnv: { CLS_MOCK_DELAY: '4000' },
+  }));
+  results.push(await runCase('Drop mid-task over the relay only', {
+    scenario: 'drop',
+    recipientFlag: '--relay-only',
+    agentEnv: { CLS_MOCK_DELAY: '4000' },
+  }));
   results.push(await runCase('Wrap up ends the session', { scenario: 'wrap' }));
   results.push(await runCase('Chat only: no project is shared', { scenario: 'chat' }));
   results.push(await runCase('Allocation used up: session stays open for an extension', {

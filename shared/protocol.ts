@@ -158,6 +158,9 @@ export type Header =
       busy?: string | null;
     }
   | { t: 'sig'; sdp?: { type: string; sdp: string }; cand?: { candidate: string; sdpMid: string | null } }
+  // Link-level delivery (shared/link.ts): "I have everything up to n". resend = please send
+  // what comes after n again; want = please tell me what you have (answered with resend).
+  | { t: 'ack'; n: number; resend?: boolean; want?: boolean }
   | { t: 'snapshot'; files: number } // body: zip of the project
   | { t: 'ready'; files: number; bytes: number }
   // body: zip of locally changed files (may be empty). conclude = "wrap up": the sharer

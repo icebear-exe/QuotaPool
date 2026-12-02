@@ -21,6 +21,7 @@ import {
 } from '../../shared/protocol';
 import { CONCLUDE_PROMPT, LIMIT_WRAP_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule, sandboxSupported } from './runner';
 import { Workspace, sweepStaleWorkspaces } from './workspace';
+import { KeepAwake, keepAwake } from './keepawake';
 
 export const WARN_AT = 0.8;
 /**
@@ -189,6 +190,8 @@ export class SharerSession {
   /** "Limit used up" was announced (once per allocation). */
   private limitNoted = false;
   private checkTimer: ReturnType<typeof setInterval> | null = null;
+  /** Stops the computer from sleeping while the session is live. */
+  private awake: KeepAwake | null = null;
   /** Decided by the recipient's first hello: share the project, or chat only. */
   mode: 'project' | 'chat' | null = null;
   private warned = false;
@@ -232,6 +235,14 @@ export class SharerSession {
           autoRun: o.autoRun,
           log,
         });
+    // Claude runs here: if this computer sleeps, the session stops. Not in mock test runs.
+    if (!o.mock) {
+      s.awake = keepAwake((m) => d.print(m));
+      if (s.awake.how) {
+        d.print(`Keeping this computer awake while sharing (${s.awake.how}). The screen can still turn off and lock.`);
+        d.onActivity?.({ kind: 'info', text: 'This computer stays awake while sharing (the screen can still lock). Keep VS Code open.' });
+      }
+    }
     s.expiryTimer = setTimeout(() => void s.shutdown('the session time is up'), Math.max(0, o.exp - Date.now()));
     const [models] = await Promise.all([s.engine.supportedModels?.().catch(() => null), o.planShare ? s.readPlan('peek') : null]);
     if (models?.length) s.models = models;
@@ -634,6 +645,7 @@ export class SharerSession {
       this.d.print(this.usageLine());
     } catch {}
     this.engine.close();
+    this.awake?.stop();
     this.d.closeLink();
     await this.ws.destroy();
     this.ended = true;
@@ -643,6 +655,7 @@ export class SharerSession {
 
   /** Synchronous last resort (process exit). */
   destroySync(): void {
+    this.awake?.stop();
     this.ws.destroySync();
   }
 }
