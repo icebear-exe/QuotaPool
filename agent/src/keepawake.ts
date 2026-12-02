@@ -6,7 +6,7 @@
 //   Windows  SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) in a hidden PowerShell
 //   Linux    systemd-inhibit --what=idle:sleep, when available
 //
-// A closed MacBook lid still sleeps unless it's on power with an external display.
+// On power, caffeinate -s also keeps a Mac working with the lid closed (checked by hand).
 
 import { ChildProcess, spawn } from 'node:child_process';
 

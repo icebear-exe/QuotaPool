@@ -39,9 +39,9 @@ Both of you must use the same relay URL, so you may need to switch.
   from their live 5-hour limit in one click and you keep going.
 - **Survives a dropped connection**: every message is numbered and confirmed; anything lost
   when the direct link drops, the network blips or a laptop naps is sent again, in order.
-- **Stays awake while sharing**: the sharer's computer won't idle-sleep during a session
-  (the screen can still lock). VS Code has to stay open; a closed MacBook lid still sleeps
-  unless it's on power with an external display.
+- **Stays awake while sharing**: the sharer's computer won't sleep during a session (the
+  screen can still lock). VS Code has to stay open. Plugged in, a Mac keeps working even
+  with the lid closed.
 - **Continue a session that hit its limit**: carry an earlier Claude Code session over as
   context (overview, balanced or deep), with secrets masked and tool output dropped.
 - **Live view**: messages, tool calls and a terminal of the commands Claude runs.
