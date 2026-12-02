@@ -19,19 +19,48 @@ import {
   modelFamily,
   totalTokens,
 } from '../../shared/protocol';
-import { CONCLUDE_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule, sandboxSupported } from './runner';
+import { CONCLUDE_PROMPT, LIMIT_WRAP_PROMPT, ClaudeEngine, Engine, MockEngine, SdkModule, sandboxSupported } from './runner';
 import { Workspace, sweepStaleWorkspaces } from './workspace';
 
 export const WARN_AT = 0.8;
+/**
+ * At this share of the allocation Claude stops and writes a hand-over (what's done, what's
+ * left) with what remains, instead of being cut off at 100% with nothing said.
+ */
+export const WRAP_AT = 0.9;
+/** How often a running task is checked against the allocation (no network, cheap). */
+const LIMIT_CHECK_MS = Number(process.env.CLS_LIMIT_CHECK_MS) || 10_000;
 
+/**
+ * Hosts sandboxed commands reach without a round trip. Any other host is allowed too
+ * (ClaudeEngine answers the sandbox's network question with yes): downloads land in the
+ * workspace, which is the only place commands can write, and are never sent back.
+ */
 export const DEFAULT_DOMAINS = [
   'registry.npmjs.org',
   'registry.yarnpkg.com',
   'pypi.org',
   'files.pythonhosted.org',
   'github.com',
+  'api.github.com',
   'codeload.github.com',
+  'raw.githubusercontent.com',
   'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'nodejs.org',
+  'cdn.jsdelivr.net',
+  'unpkg.com',
+  'storage.googleapis.com',
+  'cdn.playwright.dev',
+  'playwright.download.prss.microsoft.com',
+  'crates.io',
+  'static.crates.io',
+  'index.crates.io',
+  'proxy.golang.org',
+  'sum.golang.org',
+  'rubygems.org',
+  'repo.maven.apache.org',
+  'repo1.maven.org',
 ];
 
 export interface RelaySession {
@@ -149,6 +178,17 @@ export class SharerSession {
   private lastTaskUsd = 0;
   private lastModel: string | undefined;
   private lastTaskTokens: TokenCounts | undefined;
+  /** The hand-over near the limit runs once per allocation (again after an extension). */
+  private autoWrapped = false;
+  /** Set when a running task was stopped so the hand-over can run next. */
+  private wrapNext = false;
+  /** Why the running task was stopped by us (shown instead of a bare "Stopped"). */
+  private stopNote: string | null = null;
+  /** The running task is the hand-over or a wrap-up (never interrupted for a hand-over). */
+  private busyWrap = false;
+  /** "Limit used up" was announced (once per allocation). */
+  private limitNoted = false;
+  private checkTimer: ReturnType<typeof setInterval> | null = null;
   /** Decided by the recipient's first hello: share the project, or chat only. */
   mode: 'project' | 'chat' | null = null;
   private warned = false;
@@ -229,6 +269,12 @@ export class SharerSession {
     if (kind === 'start' || (kind === 'tick' && this.planBase !== null)) this.planBase = now;
   }
 
+  /** A fresh reading of the sharer's limits (for "Extend limit"). */
+  async limitsNow(): Promise<{ planShare?: number; budgetUsd: number; plan: PlanLimits | null }> {
+    if (this.o.planShare) await this.readPlan('peek');
+    return { planShare: this.o.planShare, budgetUsd: this.o.budgetUsd, plan: this.planNow };
+  }
+
   get isBusy(): boolean {
     return !!this.busy;
   }
@@ -275,11 +321,56 @@ export class SharerSession {
   private async liveTick(): Promise<void> {
     if (!this.busy || this.ending) return;
     await this.readPlan('tick');
-    const u = await this.publishUsage();
-    if (u.state === 'exhausted' && this.busy) {
+    await this.publishUsage();
+    await this.checkLimit();
+  }
+
+  /**
+   * While a task runs: at WRAP_AT, stop it so Claude can write a hand-over with what is
+   * left; at 100%, stop it outright.
+   */
+  private async checkLimit(): Promise<void> {
+    if (!this.busy || this.ending || this.stopNote) return;
+    const r = allocationRatio(this.usage()) ?? 0;
+    if (r >= 1) {
+      this.stopNote = 'Stopped: the shared limit is used up.';
       this.d.print('  The allocation is used up: stopping the current task.');
       await this.engine.interrupt();
+    } else if (r >= WRAP_AT && !this.autoWrapped && !this.busyWrap) {
+      this.wrapNext = true;
+      this.stopNote = 'Paused: the shared limit is nearly used up, so Claude is writing a hand-over with what is left.';
+      this.d.print('  The allocation is nearly used up: stopping the task so Claude can write a hand-over.');
+      await this.engine.interrupt();
     }
+  }
+
+  /**
+   * Give the session more: points of the 5-hour limit (plan share) or dollars. The
+   * session must still be running; the hand-over near the limit can run again.
+   */
+  async extend(amount: number): Promise<Usage> {
+    if (this.ending) throw new Error('The session has ended.');
+    if (!(amount > 0)) throw new Error('Choose how much to add.');
+    if (this.o.planShare) this.o.planShare = Math.round((this.o.planShare + amount) * 10) / 10;
+    else if (this.o.budgetUsd > 0) this.o.budgetUsd = Math.round((this.o.budgetUsd + amount) * 100) / 100;
+    else throw new Error('This session has no limit to extend.');
+    this.warned = false;
+    this.autoWrapped = false;
+    this.limitNoted = false;
+    const added = this.o.planShare ? `${amount}% more of their 5-hour limit` : `${money(amount)} more`;
+    this.d.print(`Limit extended: ${added}.`);
+    this.d.onActivity?.({ kind: 'info', text: `You added ${added.replace('their', 'your')}.` });
+    await this.send({ t: 'notice', kind: 'info', text: `The sharer added ${added}. You can keep going.` });
+    return this.publishUsage();
+  }
+
+  /** The allocation is used up: say so once. The session stays open so it can be extended. */
+  private async noteLimit(): Promise<void> {
+    if (this.limitNoted || this.ending) return;
+    this.limitNoted = true;
+    this.d.print('  The allocation is used up. Extend it, or end the session.');
+    this.d.onActivity?.({ kind: 'info', text: 'Your share is used up. Click Extend limit to give more, or End session.' });
+    await this.send({ t: 'notice', kind: 'limit', text: 'The shared limit is used up.' });
   }
 
   usageLine(): string {
@@ -340,6 +431,7 @@ export class SharerSession {
           models: this.models,
           chatOnly: this.mode === 'chat',
           name: cleanName(this.o.name) || undefined,
+          busy: this.busy,
         });
         if (this.ws.ready) await this.send({ t: 'ready', files: this.ws.fileCount, bytes: this.ws.bytes });
         break;
@@ -365,9 +457,17 @@ export class SharerSession {
         this.queue.push(m);
         void this.drain();
         break;
-      case 'cancel':
-        if (this.busy === h.id) await this.engine.interrupt();
+      case 'cancel': {
+        if (this.busy === h.id) {
+          await this.engine.interrupt();
+          break;
+        }
+        // Not started yet (queued, or sent again after a reconnect): drop it and say so.
+        const i = this.queue.findIndex((q) => q.h.t === 'prompt' && q.h.id === h.id);
+        if (i >= 0) this.queue.splice(i, 1);
+        await this.send({ t: 'turn_done', id: h.id, ok: false, error: 'Stopped' });
         break;
+      }
       case 'context': {
         // Hard cap, whatever the recipient sends (about 90k tokens).
         const text = h.text.length > 340_000 ? h.text.slice(0, 340_000) + '\n\n[…context cut to stay within size…]' : h.text;
@@ -392,16 +492,21 @@ export class SharerSession {
     const m = this.queue.shift();
     if (!m || m.h.t !== 'prompt') return;
     const h = m.h;
+    // Only the session itself queues the hand-over (see startHandover).
+    const auto = (m as { auto?: boolean }).auto === true;
     this.busy = h.id;
+    this.busyWrap = auto || !!h.conclude;
+    this.stopNote = null;
     let release!: () => void;
     this.turnDone = new Promise((r) => (release = r));
     try {
       await this.ws.applyDelta(m.body, h.deletes);
-      const text = h.conclude ? CONCLUDE_PROMPT : h.text;
+      const text = auto ? LIMIT_WRAP_PROMPT : h.conclude ? CONCLUDE_PROMPT : h.text;
       // Only models we offer; anything else falls back to the sharer's default.
       const model = this.models.some((c) => c.id && c.id === h.model) ? h.model : undefined;
       if (h.conclude) this.concludeAfter = h.id;
-      const shown = (model ? `[${modelFamily(model)}] ` : '') + (h.conclude ? '(wrap up requested)' : h.text.slice(0, 200));
+      const shown =
+        (model ? `[${modelFamily(model)}] ` : '') + (auto ? '(hand-over: limit nearly used)' : h.conclude ? '(wrap up requested)' : h.text.slice(0, 200));
       this.d.print(`> ${shown}`);
       this.d.onActivity?.({ kind: 'prompt', text: shown });
       if (this.lateTimer) {
@@ -412,12 +517,12 @@ export class SharerSession {
       this.planLastTask = 0;
       await this.readPlan('start');
       this.liveTimer = setInterval(() => void this.liveTick().catch(() => {}), LIVE_USAGE_MS);
+      this.checkTimer = setInterval(() => void this.checkLimit().catch(() => {}), LIMIT_CHECK_MS);
       const r = await this.engine.run(text, (ev) => {
         if (ev.k === 'tool') this.d.onActivity?.({ kind: 'tool', text: `${ev.name} ${ev.summary}`.slice(0, 200) });
         void this.send({ t: 'ev', id: h.id, ev });
       }, model);
-      if (this.liveTimer) clearInterval(this.liveTimer);
-      this.liveTimer = null;
+      this.stopTimers();
       await this.readPlan('tick');
       if (this.o.planShare && this.planBase !== null) {
         // Usage can be reported a little late: look once more, then stop counting.
@@ -430,7 +535,7 @@ export class SharerSession {
               return this.publishUsage();
             })
             .then((u) => {
-              if (u.state === 'exhausted' && !this.ending) void this.shutdown('the allocation for this session is used up');
+              if (u.state === 'exhausted') void this.noteLimit();
             })
             .catch(() => {});
         }, LATE_PLAN_MS);
@@ -440,29 +545,59 @@ export class SharerSession {
       if (r.model) this.lastModel = r.model;
       if (r.tokens) this.lastTaskTokens = r.tokens;
       await this.sendChanges(h.id);
-      await this.send({ t: 'turn_done', id: h.id, ...r, points: this.o.planShare ? this.planLastTask : undefined });
+      const error = !r.ok && this.stopNote ? this.stopNote : r.error;
+      await this.send({ t: 'turn_done', id: h.id, ...r, error, points: this.o.planShare ? this.planLastTask : undefined });
       const u = await this.publishUsage();
       this.d.print(`  ${this.usageLine()}`);
-      this.d.onActivity?.({ kind: 'done', text: r.ok ? 'Task finished' : `Task stopped: ${r.error ?? ''}` });
-      if (u.state === 'warn' && !this.warned) {
+      this.d.onActivity?.({ kind: 'done', text: r.ok ? (auto ? 'Hand-over written' : 'Task finished') : `Task stopped: ${error ?? ''}` });
+      const ratio = allocationRatio(u) ?? 0;
+      if (this.concludeAfter === h.id) void this.shutdown('the session was wrapped up');
+      else if (u.state === 'exhausted') await this.noteLimit();
+      else if (!this.autoWrapped && !this.busyWrap && (this.wrapNext || ratio >= WRAP_AT)) this.startHandover();
+      else if (u.state === 'warn' && !this.warned) {
         this.warned = true;
         // Same units as the usage panel: points of the limit, or dollars. Never "% of the allocation".
         const left = u.plan
           ? `${Math.max(0, Math.round((u.plan.share - u.plan.used) * 10) / 10)}% of the limit is left (out of ${u.plan.share}% shared)`
           : `${money(Math.max(0, u.budgetUsd - u.usedUsd))} of the ${money(u.budgetUsd)} is left`;
-        await this.send({ t: 'ev', id: h.id, ev: { k: 'status', text: `Only ${left}. Consider wrapping up.` } });
+        await this.send({
+          t: 'ev',
+          id: h.id,
+          ev: { k: 'status', text: `Only ${left}. When it's nearly used up, Claude stops and writes a hand-over of what's done and what's left.` },
+        });
       }
-      if (u.state === 'exhausted') void this.shutdown('the allocation for this session is used up');
-      else if (this.concludeAfter === h.id) void this.shutdown('the session was wrapped up');
     } catch (e) {
       await this.send({ t: 'turn_done', id: h.id, ok: false, error: (e as Error).message });
     } finally {
-      if (this.liveTimer) clearInterval(this.liveTimer);
-      this.liveTimer = null;
+      this.stopTimers();
       this.busy = null;
+      this.busyWrap = false;
+      this.stopNote = null;
+      this.wrapNext = false;
       release();
       void this.drain();
     }
+  }
+
+  private stopTimers(): void {
+    if (this.liveTimer) clearInterval(this.liveTimer);
+    if (this.checkTimer) clearInterval(this.checkTimer);
+    this.liveTimer = null;
+    this.checkTimer = null;
+  }
+
+  /**
+   * The limit is nearly used up: Claude stops and writes a hand-over (done, changed,
+   * left to do) so the recipient can carry on later, instead of being cut off silently.
+   */
+  private startHandover(): void {
+    if (this.ending || this.autoWrapped) return;
+    this.autoWrapped = true;
+    const id = `auto-${Math.random().toString(36).slice(2, 10)}`;
+    void this.send({ t: 'auto', id, text: 'The shared limit is nearly used up. Claude is writing a hand-over: what is done and what is left.' });
+    const m = { h: { t: 'prompt', id, text: '', deletes: [] }, auto: true } as Message & { auto: true };
+    // Before anything else they queued: it's the last thing the allocation pays for.
+    this.queue.unshift(m);
   }
 
   /** Package everything Claude changed since the recipient last heard, and send it. */
@@ -483,6 +618,7 @@ export class SharerSession {
     this.ending = true;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     if (this.lateTimer) clearTimeout(this.lateTimer);
+    this.stopNote = 'Stopped: the session is ending.';
     this.d.print(`Ending session: ${reason}`);
     this.queue.length = 0;
     if (this.busy) {

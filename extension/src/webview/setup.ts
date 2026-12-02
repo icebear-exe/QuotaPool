@@ -1,6 +1,8 @@
 // Webview for the one-time relay setup: create one on Cloudflare, or enter a URL.
 
 import { follow } from './follow';
+import { keepButtonsVisible } from './theme';
+keepButtonsVisible();
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 

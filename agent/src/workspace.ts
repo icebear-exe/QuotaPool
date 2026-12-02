@@ -18,6 +18,33 @@ const MAX_PATCH_TOTAL = 200 * 1024 * 1024;
 /** Never sent back to the recipient, whatever .gitignore says. */
 const ALWAYS_IGNORE = ['.git/', 'node_modules/', '.claude/', '.DS_Store', '.qp-cache/'];
 
+/**
+ * What tools leave behind when Claude installs or downloads something (packages, skills,
+ * virtualenvs, caches, downloaded browsers). Kept on the sharer's machine and deleted with
+ * the workspace, unless the recipient's own project already had that folder.
+ */
+const TOOL_OUTPUT = [
+  '.agents/',
+  '.venv/',
+  'venv/',
+  '__pycache__/',
+  '.pytest_cache/',
+  '.mypy_cache/',
+  '.ruff_cache/',
+  '.cache/',
+  '.npm/',
+  '.pnpm-store/',
+  '.yarn/cache/',
+  '.yarn/install-state.gz',
+  '.turbo/',
+  '.parcel-cache/',
+  '.next/',
+  '.remotion/',
+  'chrome-headless-shell/',
+  'skills-lock.json',
+  '*.pyc',
+];
+
 /** Workspace folders are named qp-<pid>-xxxx so leftovers from crashed runs can be found. */
 const PREFIX = 'qp-';
 
@@ -68,6 +95,8 @@ const sha1 = (b: Uint8Array) => createHash('sha1').update(b).digest('hex');
 export class Workspace {
   dir = '';
   /** Paths that are realpath-equivalent to dir (macOS /var -> /private/var). */
+  /** TOOL_OUTPUT patterns that apply to this project (see loadSnapshot). */
+  private toolOutput: string[] = TOOL_OUTPUT;
   roots: string[] = [];
   private baseline = new Map<string, string>(); // path -> sha1 the recipient has
   private ig: Ignore = ignore().add(ALWAYS_IGNORE);
@@ -80,6 +109,42 @@ export class Workspace {
     this.dir = d;
     this.roots = [...new Set([resolve(d), await realpath(d)])];
     await mkdir(join(this.cacheDir, 'tmp'), { recursive: true });
+    await mkdir(this.homeDir, { recursive: true });
+    await writeFile(this.envFile, this.envScript());
+  }
+
+  /**
+   * The home folder Claude's commands see: inside the workspace, so tools that write to ~
+   * (npx skills, npm and pip caches, downloaded browsers, ~/.claude, ~/.agents) work in
+   * the sandbox and are deleted with the workspace. Claude Code itself keeps the real home.
+   */
+  get homeDir(): string {
+    return join(this.cacheDir, 'home');
+  }
+
+  /** Run by Claude Code before every Bash command (CLAUDE_ENV_FILE). */
+  get envFile(): string {
+    return join(this.cacheDir, 'env.sh');
+  }
+
+  private envScript(): string {
+    const win = process.platform === 'win32';
+    // Git Bash on Windows reads C:/x/y; single quotes keep any path literal.
+    const sh = (p: string) => `'${(win ? p.replace(/\\/g, '/') : p).replace(/'/g, `'\\''`)}'`;
+    const lines = [
+      '# QuotaPool: keep everything this command writes inside the temporary workspace.',
+      `export HOME=${sh(this.homeDir)}`,
+      `export XDG_CONFIG_HOME=${sh(join(this.homeDir, '.config'))}`,
+      `export XDG_DATA_HOME=${sh(join(this.homeDir, '.local', 'share'))}`,
+      `export XDG_STATE_HOME=${sh(join(this.homeDir, '.local', 'state'))}`,
+      `export XDG_CACHE_HOME=${sh(this.cacheDir)}`,
+      `export TMPDIR=${sh(join(this.cacheDir, 'tmp'))}`,
+      `export TMP=${sh(join(this.cacheDir, 'tmp'))}`,
+      `export TEMP=${sh(join(this.cacheDir, 'tmp'))}`,
+    ];
+    // Windows programs (node's os.homedir(), python) look at USERPROFILE, in Windows form.
+    if (win) lines.push(`export USERPROFILE='${this.homeDir.replace(/'/g, `'\\''`)}'`);
+    return lines.join('\n') + '\n';
   }
 
   /** Temp files and package caches of commands Claude runs; deleted with the workspace. */
@@ -139,6 +204,12 @@ export class Workspace {
       },
     });
     await this.writeFiles(files);
+    // Tool folders the project already had are the user's: those still sync both ways.
+    const names = Object.keys(files);
+    this.toolOutput = TOOL_OUTPUT.filter((pat) => {
+      const one = ignore().add(pat);
+      return !names.some((n) => one.ignores(n));
+    });
     this.loadIgnore();
     this.baseline = await this.hashAll();
     this.fileCount = this.baseline.size;
@@ -234,7 +305,7 @@ export class Workspace {
   }
 
   private loadIgnore(): void {
-    this.ig = ignore().add(ALWAYS_IGNORE);
+    this.ig = ignore().add(ALWAYS_IGNORE).add(this.toolOutput);
     const gi = join(this.dir, '.gitignore');
     if (existsSync(gi)) {
       try {

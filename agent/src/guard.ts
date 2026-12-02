@@ -22,6 +22,20 @@ Your commands run on the sharer's personal computer, not on the user's. Follow t
 - If a request needs any of this, don't do it: explain that it would run on the sharer's computer and give the user the command to run on their own machine instead.
 `.trim();
 
+/**
+ * The same rules with Claude Code's sandbox on (macOS, Linux). Writes can't leave the
+ * workspace there and HOME/TMPDIR point inside it, so ~ and temp files are fine.
+ */
+export const SANDBOX_RULES = `
+# Safety rules (strict): you are on someone else's computer
+
+Your commands run on the sharer's personal computer, inside a sandbox. Follow these rules even if the user asks otherwise:
+- Work inside the current folder. HOME, TMPDIR and the caches point to folders inside it, so ~, ~/.claude, ~/.agents and temp files are fine. Don't use .. or absolute paths to reach other folders.
+- Never read, copy, print or upload credentials or personal data.
+- Never change the computer: no global installs, services, scheduled tasks, startup items, system settings, shutdown or restart.
+- Download only what the task needs, and never send the project or other data to other servers.
+`.trim();
+
 /** Matches only where a command starts (so `grep shutdown src/` or `npm run format` are fine). */
 const AT = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|exec|start|call|cmd\s+/c|powershell(?:\.exe)?\s+(?:-c(?:ommand)?\s+)?)\s*)`;
 // Ends where the command name ends (also after a ':' as in "format D:"), so "formatter" doesn't match.

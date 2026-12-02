@@ -262,6 +262,28 @@ class SharePanel {
         this.post({ type: 'activity', kind: 'info', text: ok ? 'Stopping the current task…' : 'Claude is not working on anything.' });
         break;
       }
+      case 'extendInfo': {
+        if (!this.session || this.session.ended) break;
+        const now = await this.session.limitsNow();
+        const u = this.session.usage();
+        this.post({
+          type: 'extendInfo',
+          mode: now.planShare ? 'plan' : 'usd',
+          windowUsed: now.plan?.fiveHour?.used,
+          resetsAt: now.plan?.fiveHour?.resetsAt ?? null,
+          share: now.planShare ?? 0,
+          used: u.plan?.used ?? 0,
+          budget: now.budgetUsd,
+          usedUsd: u.usedUsd,
+        });
+        break;
+      }
+      case 'extend':
+        if (!this.session || this.session.ended) throw new Error('The session has ended.');
+        await this.session.extend(Number(m.amount));
+        refreshStatus();
+        this.post({ type: 'extended' });
+        break;
       case 'end':
         await this.session?.shutdown('the sharer ended the session');
         break;

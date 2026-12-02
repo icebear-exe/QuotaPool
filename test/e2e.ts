@@ -6,7 +6,10 @@
 // E2E_SCENARIO:
 //   end    (default) one task, then the recipient ends the session
 //   wrap   one task, then "Wrap up" (conclude) which ends the session
-//   budget tasks until the allocation is used up; the sharer ends the session
+//   budget   tasks until the allocation is used up: the session stays open (it can be
+//            extended), says so with a "limit" notice, and the recipient ends it
+//   handover the second task reaches 90%: the sharer starts a hand-over on its own,
+//            then the limit is used up
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -42,6 +45,9 @@ async function main(): Promise<void> {
   let sent = false;
   let n = 0;
   let usage: Usage | null = null;
+  let autoId = '';
+  let autoDone = false;
+  let limitNotice = false;
   const events: string[] = [];
   let patched: Record<string, string> = {};
 
@@ -123,6 +129,7 @@ async function main(): Promise<void> {
       patched = { ...patched, ...Object.fromEntries(Object.entries(files).map(([k, v]) => [k, new TextDecoder().decode(v)])) };
       console.log(`[${ms()}] patch${h.final ? ' (final)' : ''}: ${h.files.map((f) => `${f.op} ${f.path}`).join(', ')}`);
     } else if (h.t === 'turn_done') {
+      if (autoId && h.id === autoId) autoDone = h.ok;
       console.log(`[${ms()}] turn ${h.id} done ok=${h.ok} model=${h.model}${h.error ? ` error=${h.error}` : ''}${h.costUsd ? ` cost=$${h.costUsd.toFixed(4)}` : ''}`);
       if (scenario === 'model' && h.id === 'p2') {
         if (!h.ok) fail(h.error || 'second task failed');
@@ -145,16 +152,33 @@ async function main(): Promise<void> {
       }
       if (scenario === 'end') await link.send({ t: 'end', reason: 'test finished' });
       else if (scenario === 'wrap') await sendPrompt('', true);
-      else if (scenario === 'budget') await sendPrompt('second task');
+      else if (scenario === 'budget' || scenario === 'handover') await sendPrompt('second task');
       else if (scenario === 'model') await sendPrompt(process.env.E2E_PROMPT2 || 'Say hi in five words.', false, 'sonnet');
+    } else if (h.t === 'auto') {
+      autoId = h.id;
+      console.log(`[${ms()}] sharer started a hand-over: ${h.id}`);
+    } else if (h.t === 'notice') {
+      console.log(`[${ms()}] notice (${h.kind}): ${h.text}`);
+      if (h.kind === 'limit') {
+        limitNotice = true;
+        if (usage?.state !== 'exhausted') fail(`expected exhausted usage, got ${usage?.state}`);
+        // The session must still be open (for an extension): end it ourselves.
+        await link.send({ t: 'end', reason: 'test finished after the limit' });
+      }
     } else if (h.t === 'end') {
       console.log(`[${ms()}] sharer ended the session: ${h.reason}`);
-      if (scenario === 'budget') {
+      if (scenario === 'budget' || scenario === 'handover') {
         if (usage?.state !== 'exhausted') fail(`expected exhausted usage, got ${usage?.state}`);
         if (process.env.E2E_EXPECT_PLAN && !(usage?.plan && usage.plan.used >= usage.plan.share))
           fail(`expected the plan share to be used up, got ${JSON.stringify(usage?.plan)}`);
-        if (!/allocation/.test(h.reason)) fail('end reason should mention the allocation');
+        if (!limitNotice) fail('no "limit used up" notice before the end');
+        if (!/recipient|after the limit/.test(h.reason)) fail(`the session should stay open until the recipient ends it, got: ${h.reason}`);
       }
+      if (scenario === 'handover') {
+        if (!autoId) fail('the sharer did not start a hand-over at 90%');
+        if (!autoDone) fail('the hand-over task did not finish');
+      }
+      if (scenario === 'budget' && autoId) fail('no hand-over expected when the limit jumps straight past 100%');
       if (scenario === 'wrap') {
         if (!events.some((e) => /wrap up/i.test(e))) fail('wrap-up instructions did not reach Claude');
         if (!/wrapped up/.test(h.reason)) fail('end reason should say the session was wrapped up');

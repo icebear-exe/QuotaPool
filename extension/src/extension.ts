@@ -293,9 +293,6 @@ class Session {
         this.post({ type: 'joined', share: !!this.folder, folderName: this.folder?.name ?? '', context });
         break;
       }
-      case 'copyText':
-        await vscode.env.clipboard.writeText(String(m.text ?? ''));
-        break;
       case 'needSnapshot': {
         if (!this.mirror) throw new Error('No folder is shared in this session.');
         const t0 = Date.now();

@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkCommand } from '../agent/src/guard';
 import { toAccount } from '../agent/src/runner';
+import { Workspace } from '../agent/src/workspace';
+import { zipSync, strToU8 } from 'fflate';
+import { mkdir, writeFile } from 'node:fs/promises';
 
 const ws = join(tmpdir(), 'qp-1234-abcd');
 const roots = [ws, join(tmpdir(), 'qp-1234-abcd-tmp')];
@@ -89,5 +92,35 @@ acct('subscription login', { email: 'a@b.c', subscriptionType: 'Claude Max', api
 acct('API key', { apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty' }, true);
 acct('Amazon Bedrock', { apiProvider: 'bedrock' }, true);
 
-console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
-process.exit(failed ? 1 : 0);
+// Downloads and installs (skills, packages, venvs, caches) stay on the sharer's machine;
+// a tool folder the project already had is still the user's and syncs back.
+async function toolOutputStaysBehind(): Promise<void> {
+  const ws = new Workspace();
+  await ws.create();
+  try {
+    await ws.loadSnapshot(zipSync({ 'src/a.js': strToU8('a'), '.cache/own.txt': strToU8('mine') }));
+    const put = async (p: string) => {
+      await mkdir(join(ws.dir, p, '..'), { recursive: true });
+      await writeFile(join(ws.dir, p), 'x');
+    };
+    for (const p of ['src/b.js', 'web/video/.agents/skills/r/SKILL.md', 'node_modules/x/i.js', '.venv/bin/py', 'skills-lock.json', '.cache/own.txt', 'out/video.mp4'])
+      await put(p);
+    const sent = (await ws.collectChanges()).files.map((f) => f.path).sort();
+    const want = ['.cache/own.txt', 'out/video.mp4', 'src/b.js'];
+    const ok = JSON.stringify(sent) === JSON.stringify(want);
+    if (!ok) failed++;
+    console.log(`${ok ? 'PASS' : 'FAIL'} tool output is not sent back: ${sent.join(', ')}`);
+  } finally {
+    await ws.destroy();
+  }
+}
+
+toolOutputStaysBehind()
+  .catch((e) => {
+    failed++;
+    console.log(`FAIL workspace check: ${(e as Error).message}`);
+  })
+  .finally(() => {
+    console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
+    process.exit(failed ? 1 : 0);
+  });

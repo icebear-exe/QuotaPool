@@ -2,8 +2,8 @@
   <span id="dot" class="dot off"></span>
   <div class="title"><strong>Remote Claude</strong><span id="status">Connecting…</span></div>
   <span id="timer" class="muted"></span>
-  <button id="wrap" class="secondary" disabled hidden title="Ask Claude to finish safely, summarize, and end the session">Wrap up</button>
-  <button id="end" class="secondary" hidden>End session</button>
+  <button id="wrap" class="secondary" disabled hidden title="Claude finishes or reverts what it's doing, writes a summary of what changed and what's left, then the session ends">Wrap up</button>
+  <button id="end" class="secondary" hidden title="End now: Claude stops, its latest changes are sent to you, and your project's copy is deleted from the sharer's computer (click twice)">End session</button>
 </header>
 <section id="inviteCard" class="join-card" hidden>
   <h2>Join a shared Claude session</h2>
@@ -17,13 +17,13 @@
     <div class="mm-row">Invite's relay: <code id="mmInvite"></code></div>
     <div class="mm-row">Your relay: <code id="mmMine"></code></div>
     <p class="muted help">You and the sharer must use the same relay.</p>
-    <div class="row"><button id="mmSwitch" type="button">Switch to the invite's relay and continue</button></div>
+    <div class="row"><button id="mmSwitch" type="button" title="Set your relay to the one in this invite, then continue">Switch to the invite's relay and continue</button></div>
   </div>
   <p class="relay-line muted"><strong>2. Check the relay</strong>: <code id="inviteRelay">not set</code>
-    · <button id="copyInviteRelay" class="link text-link" type="button">Copy</button>
-    · <button id="changeInviteRelay" class="link text-link" type="button">Change</button>
+    · <button id="copyInviteRelay" class="link text-link" type="button" title="Copy your relay URL">Copy</button>
+    · <button id="changeInviteRelay" class="link text-link" type="button" title="Use a different relay">Change</button>
     <br><span class="small">It must be the same relay the sharer uses.</span></p>
-  <div class="row"><button id="continueBtn" type="button">Continue</button></div>
+  <div class="row"><button id="continueBtn" type="button" title="Check the invite and the relay, then choose what to share">Continue</button></div>
   <div class="chai"><span>Enjoying QuotaPool?</span><button class="chai-btn" type="button" data-support>☕ Buy me a chai</button></div>
 </section>
 <section id="joinCard" class="join-card" hidden>
@@ -44,11 +44,11 @@
     <select id="ctxSession" aria-label="Session to continue"><option value="">Start fresh (no earlier context)</option></select>
     <div id="ctxLevels" class="levels" role="radiogroup" aria-label="How much context to share" hidden></div>
     <div id="ctxMeta" class="ctx-meta" hidden>
-      <button type="button" id="ctxPreview" class="link">Preview what will be sent</button>
+      <button type="button" id="ctxPreview" class="link" title="Open exactly what will be sent to Claude">Preview what will be sent</button>
       <span id="ctxNote" class="muted"></span>
     </div>
   </div>
-  <div class="row"><button id="joinBtn">Join session</button></div>
+  <div class="row"><button id="joinBtn" title="Connect to the sharer and start the session">Join session</button></div>
 </section>
 <div class="layout" id="layout" hidden>
   <main class="chat">
@@ -61,32 +61,37 @@
           <span class="sr-only">Model</span>
           <select id="model" disabled aria-label="Model"><option value="">Model: default</option></select>
         </label>
-        <button id="stop" type="button" class="secondary" hidden>Stop</button>
-        <button id="send" type="submit" disabled>Send</button>
+        <button id="stop" type="button" class="secondary" hidden title="Stop the current task (Esc). Works while reconnecting too: the stop is sent as soon as the connection is back">Stop</button>
+        <button id="send" type="submit" disabled title="Send to Claude (Enter). Your latest local edits are synced first">Send</button>
       </div>
     </form>
   </main>
   <aside class="side">
     <section class="usage" id="usage">
-      <h3 id="usageTitle">The sharer's limit, shared with you</h3>
+      <h3 id="usageTitle" title="All numbers are % of the sharer's 5-hour Claude limit (or dollars, if they shared a dollar amount)">The sharer's limit, shared with you</h3>
       <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
       <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
       <p id="usageLeft" class="usage-line">Waiting for the sharer…</p>
-      <p id="usageTokens" class="usage-line tokens" hidden></p>
-      <p id="usageDetail" class="usage-line muted"></p>
+      <p id="usageDetail" class="usage-line muted small"></p>
+      <div id="limitBox" class="limit-box" hidden>
+        <strong>The shared limit is used up.</strong>
+        <p id="limitText" class="muted small"></p>
+      </div>
+      <details id="usageTokens" class="usage-more" hidden></details>
     </section>
     <section class="term-section">
       <h3><span id="termTitle">Terminal on sharer's machine</span> <span id="termCount" class="muted"></span></h3>
       <div id="term" class="term" role="log" aria-live="polite"><div class="term-empty">No commands yet.</div></div>
     </section>
-    <section id="filesSection"><h3>Files changed</h3>
-      <label class="check auto-apply"><input id="autoApply" type="checkbox" checked> Apply Claude's changes automatically</label>
+    <details id="filesSection" class="files-section" open>
+      <summary><h3>Files changed <span id="filesCount" class="muted"></span></h3></summary>
+      <label class="check auto-apply" title="On: changes are written to your project as they arrive (each can be undone). Off: they wait here until you apply them"><input id="autoApply" type="checkbox" checked> Apply Claude's changes automatically</label>
       <ul id="files" class="files"><li class="muted">No changes yet.</li></ul>
-      <div id="pendingActions" class="row"><button id="applyAll" disabled>Apply all</button><button id="discardAll" class="secondary" disabled>Discard all</button></div>
+      <div id="pendingActions" class="row"><button id="applyAll" disabled title="Write all waiting changes to your project">Apply all</button><button id="discardAll" class="secondary" disabled title="Drop all waiting changes; your files stay as they are">Discard all</button></div>
       <div id="appliedBox" hidden>
-        <div class="applied-head"><span>Applied to your project</span><button id="undoAll" class="small secondary">Undo all</button></div>
-        <ul id="appliedList" class="files"></ul>
+        <div class="applied-head"><span>Applied to your project</span><button id="undoAll" class="small secondary" title="Put back your versions of every file Claude changed (new files are removed)">Undo all</button></div>
+        <div id="appliedList" class="file-groups"></div>
       </div>
-    </section>
+    </details>
   </aside>
 </div>

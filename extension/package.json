@@ -2,7 +2,7 @@
   "name": "quotapool",
   "displayName": "QuotaPool",
   "description": "Hit your Claude limit mid-flow? Borrow someone else's. QuotaPool lets anyone share spare Claude quota with you: chat or code on their plan from your own VS Code, while Claude works on their machine and the changes land in yours.",
-  "version": "0.13.2",
+  "version": "0.14.0",
   "publisher": "icebear-py",
   "license": "MIT",
   "icon": "icon.png",
@@ -123,7 +123,7 @@
         "quotapool.sandbox": {
           "type": "boolean",
           "default": true,
-          "description": "When you share, run Claude's commands in Claude Code's sandbox. If off, you approve every command."
+          "description": "When you share, run Claude's commands in Claude Code's sandbox (macOS and Linux). If off, or on Windows, commands auto-run through QuotaPool's command guard, which keeps them inside the shared folder."
         },
         "quotapool.autoApply": {
           "type": "boolean",

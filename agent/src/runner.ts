@@ -161,14 +161,17 @@ const DEFAULT_USD_PER_TOKEN: Record<string, number> = { Opus: 5e-6, Sonnet: 3e-6
  * Added to Claude Code's system prompt on the sharer's machine. The project really
  * lives on the recipient's machine; this copy has no secrets, dependencies or services.
  */
-import { checkCommand, SAFETY_RULES } from './guard';
+import { checkCommand, SAFETY_RULES, SANDBOX_RULES } from './guard';
 
 export const REMOTE_CONTEXT = `
 # You are working on someone else's project, on a helper machine
 
 - This folder is a temporary copy of a user's project. The user is on another machine. They see your messages, tool calls and command output live, then review your file changes and apply them to their real project, where the code actually runs.
 - This machine is not the project's environment. Secrets and .env files, installed dependencies (node_modules, virtualenvs, vendor folders), databases, services, credentials and local config were NOT copied. Do not try to recreate them, install toolchains, or edit config just to make things run here.
-- Prefer reading the code and making careful, self-contained edits. Avoid running test suites, dev servers, builds, migrations or dependency installs: they will usually fail here for environment reasons and they use up a limited, shared allocation. Only run quick, self-contained checks (for example a syntax check or a tiny script) when they clearly help.
+- Prefer reading the code and making careful, self-contained edits. Avoid long test suites, dev servers and migrations: they usually fail here for environment reasons and use up a limited, shared allocation.
+- When the task needs it, install packages or tools and download what you need, from any site (npm/pnpm/yarn, npx, pip into a local .venv, git clone, skills, browsers for rendering). Only download what the task needs.
+- Your commands run with HOME, TMPDIR and the caches set to folders inside this workspace, so ~/.claude, ~/.agents, ~/.cache and temp files are fine: they all stay here. Never install globally (no -g, sudo or system package managers).
+- Installed packages, downloads, caches and tool folders (node_modules, .venv, .agents, .claude, .cache, …) stay on this machine and are NOT sent to the user; everything is deleted when the session ends. Only real project files you create or edit reach the user. If the user needs a package or skill installed on their side, tell them the command.
 - If something fails because of missing environment variables, dependencies or services, do not treat it as a bug in the code and do not work around it in the code.
 - Keep usage lean: someone else is paying for this session and it has a limited allocation. Do not explore the whole repository when a targeted search is enough.
 - Stay inside the current working directory. You can freely read files and run read-only commands there (grep, awk, sed, find, cat, and so on). Use paths relative to the current directory in commands, not absolute paths.
@@ -183,6 +186,18 @@ export const CHAT_CONTEXT = `
 - Answer questions directly in your reply. When you write code, put it in your reply in fenced code blocks (with the language) instead of creating files.
 - Format replies with Markdown: short paragraphs, headings and lists where they help, tables for comparisons.
 - Keep usage lean: someone else's limited allocation pays for this session.
+`.trim();
+
+/** Run by the session itself when the allocation is nearly used up (see WRAP_AT). */
+export const LIMIT_WRAP_PROMPT = `
+The shared allocation for this session is nearly used up, so your last task was paused. Use what is left for a hand-over:
+1. Do not start new work and do not run commands, tests or installs. If a file is half edited, finish that one edit quickly or revert it so every file is consistent.
+2. Reply with a short hand-over the user can continue from later (with their own Claude or after the limit is extended):
+   - **Done**: what was completed in this session,
+   - **Changed files**: one line each,
+   - **Left to do**: the unfinished parts of the last task, as concrete next steps in order,
+   - **To run on their machine**: installs, env vars, migrations or tests, if any.
+Keep it brief.
 `.trim();
 
 /** Sent when the recipient presses "Wrap up". */
@@ -324,15 +339,14 @@ export class ClaudeEngine implements Engine {
     const ws = this.o.ws;
     const home = homedir();
     const instructions = ws.projectInstructions();
-    const remaining = this.o.budgetUsd > 0 ? Math.max(0.01, this.o.budgetUsd - this.spentUsd()) : undefined;
     this.q = query({
       prompt: this.inbox,
       options: {
         cwd: ws.dir,
         model: this.activeModel ?? this.o.model,
         pathToClaudeCodeExecutable: this.o.claudePath || undefined,
-        // Claude Code itself stops mid-task once the allocation is used up.
-        maxBudgetUsd: remaining,
+        // No maxBudgetUsd: the session checks the allocation every few seconds, stops for a
+        // hand-over near the end, and the sharer can extend it (a fixed cap here couldn't grow).
         includePartialMessages: true,
         // Never load settings from the recipient's project (hooks there could run
         // commands outside the sandbox) or from the sharer's own config.
@@ -360,7 +374,7 @@ export class ClaudeEngine implements Engine {
           preset: 'claude_code',
           append:
             (this.chatOnly ? CHAT_CONTEXT : REMOTE_CONTEXT + (instructions ? `\n\n# Project instructions from CLAUDE.md\n\n${instructions}` : '')) +
-            `\n\n${SAFETY_RULES}` +
+            `\n\n${this.o.sandbox ? SANDBOX_RULES : SAFETY_RULES}` +
             (this.priorContext ? `\n\n${this.priorContext}` : ''),
         },
         // Chat only: files written here would never reach the user, so answer in replies.
@@ -555,6 +569,10 @@ export class ClaudeEngine implements Engine {
       if (p && !ws.contains(p)) return { behavior: 'deny', message: 'Only files inside the shared project can be used.' };
       return { behavior: 'allow', updatedInput: input };
     }
+    // The sandbox asks before a command reaches a host outside allowedDomains. Any host is
+    // fine: what's downloaded stays in the workspace (writes are confined to it) and is
+    // deleted at the end; nothing from it is sent back.
+    if (name === 'SandboxNetworkAccess') return { behavior: 'allow', updatedInput: input };
     if (name === 'Bash') {
       if (this.o.sandbox) {
         // Claude Code asks about some sandboxed commands (awk, sed -i, …). They still run
@@ -791,6 +809,9 @@ function safeEnv(ws: Workspace): Record<string, string> {
   env.YARN_CACHE_FOLDER = join(cache, 'yarn');
   env.PIP_CACHE_DIR = join(cache, 'pip');
   env.GOCACHE = join(cache, 'go');
+  // Bash commands get a home folder inside the workspace (Claude Code keeps the real one,
+  // which holds its login): see Workspace.envScript.
+  env.CLAUDE_ENV_FILE = ws.envFile;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'quotapool/0.2.0';
   return env;
 }

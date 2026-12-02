@@ -2,8 +2,8 @@
   <span id="dot" class="dot off"></span>
   <div class="title"><strong>Share my Claude</strong><span id="status">Not sharing</span></div>
   <span id="timer" class="muted"></span>
-  <button id="stopTask" class="secondary" hidden>Stop current task</button>
-  <button id="end" class="secondary" hidden>End session</button>
+  <button id="stopTask" class="secondary" hidden title="Stop what Claude is doing now. The session stays open and they can send a new task">Stop current task</button>
+  <button id="end" class="secondary" hidden title="End the session: Claude stops, the latest changes are sent to them, and their project's copy is deleted from this computer (click twice)">End session</button>
 </header>
 <div class="share">
   <section id="setup" class="card">
@@ -16,7 +16,7 @@
       <p id="limitsNote" class="muted limits-note">Checking your Claude limits…</p>
       <div id="blockedBox" class="relay-mismatch" hidden>
         <p id="blockedText"></p>
-        <div class="row"><button id="recheck" type="button">Check again</button></div>
+        <div class="row"><button id="recheck" type="button" title="Look for Claude Code and its login again">Check again</button></div>
       </div>
       <p id="accountLine" class="muted small" hidden></p>
       <div id="planBox" class="alloc" hidden>
@@ -29,14 +29,14 @@
         </label>
         <p id="estimate" class="estimate"></p>
         <p id="weekText" class="muted small"></p>
-        <button id="useUsd" class="link text-link" type="button">Use a dollar amount instead</button>
+        <button id="useUsd" class="link text-link" type="button" title="Share a dollar amount (Claude Code's cost estimate) instead of a % of your 5-hour limit">Use a dollar amount instead</button>
       </div>
       <label id="usdBox" hidden>
         <span>Allocation</span>
         <span class="field"><span class="prefix">$</span><input id="budget" type="number" min="0" step="0.5" value="5" required></span>
         <small id="usdEstimate" class="estimate"></small>
         <small class="muted">Claude Code's cost estimate. 0 means no limit.</small>
-        <button id="usePlan" class="link text-link" type="button" hidden>Share a % of my limit instead</button>
+        <button id="usePlan" class="link text-link" type="button" hidden title="Share a % of your real 5-hour Claude limit">Share a % of my limit instead</button>
       </label>
       <label>
         <span>Duration</span>
@@ -53,9 +53,9 @@
         <p id="sandboxNote" class="muted small"></p>
       </div>
       <p id="formError" class="error" role="alert"></p>
-      <div class="row"><button id="start" type="submit" disabled>Start sharing</button><span id="progress" class="muted">Reading your Claude limits…</span></div>
+      <div class="row"><button id="start" type="submit" disabled title="Create the session and get an invite to send">Start sharing</button><span id="progress" class="muted">Reading your Claude limits…</span></div>
     </form>
-    <p class="relay-line muted">Relay: <code id="relayHost">not set</code> · <button id="copyMyRelay" class="link text-link" type="button">Copy</button> · <button id="changeRelay" class="link text-link" type="button">Change</button>
+    <p class="relay-line muted">Relay: <code id="relayHost">not set</code> · <button id="copyMyRelay" class="link text-link" type="button" title="Copy your relay URL">Copy</button> · <button id="changeRelay" class="link text-link" type="button" title="Set up or switch to a different relay">Change</button>
       · <strong>the person you share with must use the same relay.</strong></p>
     <div class="chai"><span>Enjoying QuotaPool?</span><button class="chai-btn" type="button" data-support>☕ Buy me a chai</button></div>
   </section>
@@ -64,20 +64,33 @@
     <div class="card">
       <h3>Invite</h3>
       <p class="muted">Send this to the person privately. Anyone with it can join until the session ends.</p>
-      <div class="invite"><code id="invite"></code><button id="copy">Copy invite</button></div>
+      <div class="invite"><code id="invite"></code><button id="copy" title="Copy the invite to send privately">Copy invite</button></div>
       <p id="joinHint" class="muted">They paste it in VS Code: <em>QuotaPool: Join a shared Claude session</em>.</p>
       <p class="relay-rule"><strong>They must use the same relay:</strong> <code id="inviteRelay"></code>
-        <button id="copyRelay" class="link text-link" type="button">Copy relay URL</button><br>
+        <button id="copyRelay" class="link text-link" type="button" title="Copy the relay URL they must use">Copy relay URL</button><br>
         <span class="muted small">If theirs is different, they're told, and can switch to yours in one click.</span></p>
     </div>
     <div class="grid2">
       <div class="card usage" id="usage">
-        <h3>Your share, used so far</h3>
+        <h3 title="What their tasks used of what you shared">Your share, used so far</h3>
         <div class="usage-top"><span id="usagePct" class="usage-pct">0%</span><span id="usageLabel" class="muted">used</span></div>
         <div class="meter" role="progressbar" aria-labelledby="usageLabel" aria-valuemin="0" aria-valuemax="100"><div id="usageBar" class="meter-fill"></div></div>
         <p id="usageLeft" class="usage-line"></p>
-        <p id="usageTokens" class="usage-line tokens" hidden></p>
-        <p id="usageDetail" class="usage-line muted"></p>
+        <p id="usageDetail" class="usage-line muted small"></p>
+        <div class="row"><button id="extendBtn" class="secondary small" type="button" title="Give this session more of your limit. Useful when it's used up: they can keep going">Extend limit</button></div>
+        <div id="extendBox" class="extend-box" hidden>
+          <p id="extendNow" class="muted small">Reading your limit…</p>
+          <label id="extendPlan" class="slider" hidden>
+            <span>Add <strong id="extendOut">10%</strong> of your 5-hour limit</span>
+            <input id="extendShare" type="range" min="1" max="100" step="1" value="10">
+          </label>
+          <label id="extendUsd" hidden>
+            <span>Add</span>
+            <span class="field"><span class="prefix">$</span><input id="extendBudget" type="number" min="0.5" step="0.5" value="2"></span>
+          </label>
+          <div class="row"><button id="extendGo" type="button" title="Add it now; they're told right away">Add</button><button id="extendCancel" class="secondary" type="button">Cancel</button></div>
+        </div>
+        <details id="usageTokens" class="usage-more" hidden></details>
       </div>
       <div class="card">
         <h3>What Claude is doing</h3>

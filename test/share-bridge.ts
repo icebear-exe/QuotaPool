@@ -102,6 +102,30 @@ async function onPage(m: { type: string; [k: string]: any }): Promise<void> {
     case 'stopTask':
       await session?.stopTask();
       break;
+    case 'extendInfo': {
+      if (!session) break;
+      const now = await session.limitsNow();
+      const u = session.usage();
+      toPage({
+        type: 'extendInfo',
+        mode: now.planShare ? 'plan' : 'usd',
+        windowUsed: now.plan?.fiveHour?.used ?? 35,
+        resetsAt: now.plan?.fiveHour?.resetsAt ?? new Date(Date.now() + 2.2 * 3_600_000).toISOString(),
+        share: now.planShare ?? 0,
+        used: u.plan?.used ?? 0,
+        budget: now.budgetUsd,
+        usedUsd: u.usedUsd,
+      });
+      break;
+    }
+    case 'extend':
+      try {
+        await session?.extend(Number(m.amount));
+        toPage({ type: 'extended' });
+      } catch (e) {
+        toPage({ type: 'error', message: (e as Error).message });
+      }
+      break;
     case 'end':
       await session?.shutdown('the sharer ended the session');
       break;

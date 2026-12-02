@@ -121,12 +121,17 @@ if (!real) {
   }));
   results.push(await runCase('Wrap up ends the session', { scenario: 'wrap' }));
   results.push(await runCase('Chat only: no project is shared', { scenario: 'chat' }));
-  results.push(await runCase('Allocation used up ends the session', {
+  results.push(await runCase('Allocation used up: session stays open for an extension', {
     scenario: 'budget',
     agentArgs: ['--budget', '1'],
     agentEnv: { CLS_MOCK_COST: '0.6' },
   }));
-  results.push(await runCase('Share of the 5-hour limit used up ends the session', {
+  results.push(await runCase('Nearly used up: Claude writes a hand-over first', {
+    scenario: 'handover',
+    agentArgs: ['--budget', '1'],
+    agentEnv: { CLS_MOCK_COST: '0.45' },
+  }));
+  results.push(await runCase('Share of the 5-hour limit used up: session stays open', {
     scenario: 'budget',
     agentArgs: ['--share', '10'],
     agentEnv: { CLS_MOCK_PLAN: '20', CLS_MOCK_PLAN_STEP: '6', E2E_EXPECT_PLAN: '1' },

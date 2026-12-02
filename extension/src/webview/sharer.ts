@@ -2,9 +2,12 @@
 // The extension host runs the session (workspace + Claude); this side moves bytes.
 
 import { Link, LinkState } from '../../../shared/link';
-import { Header, PlanLimits, Usage, allocationRatio, fmtTokens, totalTokens } from '../../../shared/protocol';
+import { Header, PlanLimits, Usage, allocationRatio } from '../../../shared/protocol';
 
 import { follow } from './follow';
+import { renderTokenDetails } from './tokens';
+import { keepButtonsVisible } from './theme';
+keepButtonsVisible();
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 
@@ -31,7 +34,7 @@ const usageLabel = $('usageLabel');
 const usageBar = $('usageBar');
 const usageLeft = $('usageLeft');
 const usageDetail = $('usageDetail');
-const usageTokens = $('usageTokens');
+const usageTokens = $<HTMLDetailsElement>('usageTokens');
 const limitsNote = $('limitsNote');
 const planBox = $('planBox');
 const usdBox = $('usdBox');
@@ -65,6 +68,13 @@ let five: { used: number; resetsAt: string | null } | undefined;
 
 let link: Link | null = null;
 let chain: Promise<void> = Promise.resolve();
+/** Messages held while the recipient is offline (the relay would drop them). */
+const outbox: { h: Header; body?: Uint8Array }[] = [];
+/** Cap the held messages; live text and tool events go first, never changes or results. */
+const OUTBOX_MAX = 3000;
+const sendNow = (h: Header, body?: Uint8Array) => {
+  chain = chain.then(() => link?.send(h, body)).catch((err) => log(`send failed: ${err}`));
+};
 let expAt = 0;
 let ended = false;
 let firstActivity = true;
@@ -102,6 +112,7 @@ window.addEventListener('message', (e) => {
       progress.textContent = m.text;
       break;
     case 'error':
+      ($('extendGo') as HTMLButtonElement).disabled = false;
       startBtn.disabled = !limitsReady;
       progress.textContent = '';
       if (live.hidden) showError(m.message);
@@ -110,11 +121,32 @@ window.addEventListener('message', (e) => {
     case 'connect':
       void connect(m as unknown as Parameters<typeof connect>[0]);
       break;
-    case 'send':
-      // Keep order: a large patch must arrive before "end".
-      chain = chain.then(() => link?.send(m.h as Header, m.body as Uint8Array | undefined)).catch((err) => log(`send failed: ${err}`));
+    case 'send': {
+      const h = m.h as Header;
+      const body = m.body as Uint8Array | undefined;
+      // Keep order: a large patch must arrive before "end". While the recipient is offline
+      // (asleep, network down) hold everything and send it when they're back.
+      if (link && !lastState?.online && h.t !== 'end') {
+        outbox.push({ h, body });
+        if (outbox.length > OUTBOX_MAX) {
+          const i = outbox.findIndex((x) => x.h.t === 'ev');
+          outbox.splice(i >= 0 ? i : 0, 1);
+        }
+        break;
+      }
+      sendNow(h, body);
+      break;
+    }
+    case 'extendInfo':
+      showExtend(m as unknown as Parameters<typeof showExtend>[0]);
+      break;
+    case 'extended':
+      $('extendBox').hidden = true;
+      ($('extendGo') as HTMLButtonElement).disabled = false;
       break;
     case 'close':
+      // Whatever is still held goes out first, in case they come back in time.
+      for (const x of outbox.splice(0)) sendNow(x.h, x.body);
       chain = chain.then(() => link?.flushAndClose());
       break;
     case 'usage':
@@ -349,6 +381,10 @@ async function connect(m: {
 
 function onState(s: LinkState, peerOnline: boolean): void {
   lastState = { s, online: peerOnline };
+  if (peerOnline && (s === 'relay' || s === 'p2p') && outbox.length) {
+    log(`recipient back: sending ${outbox.length} held message(s)`);
+    for (const x of outbox.splice(0)) sendNow(x.h, x.body);
+  }
   if (ended) return;
   const to = peerName ? ` to ${peerName}` : '';
   if (s === 'p2p') setStatus('ok', `Connected${to} directly (peer to peer)`);
@@ -389,28 +425,34 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 function renderUsage(u: Usage): void {
   usageBox.classList.toggle('warn', u.state === 'warn');
   usageBox.classList.toggle('exhausted', u.state === 'exhausted');
-  const live = u.live ? ' · updating every minute' : '';
+  const live = u.live ? ' · live' : '';
+  extendBtn.hidden = !(u.plan || u.budgetUsd > 0) || ended;
+  extendBtn.classList.toggle('secondary', u.state === 'ok');
   const tasks = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done`;
   const setBar = (ratio: number) => {
     const p = pct(ratio);
     usageBar.style.width = `${p}%`;
     usageBar.parentElement!.setAttribute('aria-valuenow', String(p));
   };
-  const usedUp = 'Used up. Claude stops and the session ends after the current task.';
+  const usedUp = 'Used up. The session stays open: Extend limit to let them continue, or End session.';
   if (u.plan) {
     // Points of your 5-hour limit: the same numbers the recipient sees.
     usagePct.textContent = pts(u.plan.used);
     usageLabel.textContent = `of the ${u.plan.share}% you shared`;
     setBar(allocationRatio(u) ?? 0);
-    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${pts(Math.max(0, u.plan.share - u.plan.used))} left. Claude stops when all ${u.plan.share}% is used.`;
-    const win = u.plan.windowUsed !== undefined ? ` · your whole 5-hour limit: ${u.plan.windowUsed}% used` : '';
-    usageDetail.textContent = `${tasks}${win} · about ${usd(u.usedUsd)}${live}`;
+    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${pts(Math.max(0, u.plan.share - u.plan.used))} left`;
+    usageLeft.title = `At ${WRAP_PCT}% Claude stops and writes them a hand-over; at 100% it stops.`;
+    const win = u.plan.windowUsed !== undefined ? ` · your 5-hour limit: ${u.plan.windowUsed}% used` : '';
+    usageDetail.textContent = `${tasks}${win}${live}`;
+    usageDetail.title = `About ${usd(u.usedUsd)} by Claude Code's estimate.`;
   } else if (u.budgetUsd > 0) {
     usagePct.textContent = usd(u.usedUsd);
     usageLabel.textContent = `of the ${usd(u.budgetUsd)} you shared`;
     setBar(u.usedUsd / u.budgetUsd);
-    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${usd(Math.max(0, u.budgetUsd - u.usedUsd))} left. Claude stops when it's all used.`;
-    usageDetail.textContent = `${tasks} · Claude Code's cost estimate${live}`;
+    usageLeft.textContent = u.state === 'exhausted' ? usedUp : `${usd(Math.max(0, u.budgetUsd - u.usedUsd))} left`;
+    usageLeft.title = `At ${WRAP_PCT}% Claude stops and writes them a hand-over; at 100% it stops.`;
+    usageDetail.textContent = `${tasks}${live}`;
+    usageDetail.title = "Claude Code's cost estimate.";
   } else {
     usagePct.textContent = usd(u.usedUsd);
     usageLabel.textContent = 'used · no limit';
@@ -418,16 +460,53 @@ function renderUsage(u: Usage): void {
     usageLeft.textContent = 'No limit set for this session.';
     usageDetail.textContent = `${tasks} · Claude Code's cost estimate${live}`;
   }
-  renderTokenLine(u);
+  renderTokenDetails(usageTokens, u.tokens, u.lastTaskTokens);
 }
 
-function renderTokenLine(u: Usage): void {
-  const t = u.tokens;
-  if (t && totalTokens(t) > 0) {
-    const read = t.input + t.cacheRead + t.cacheWrite;
-    const last = u.lastTaskTokens && totalTokens(u.lastTaskTokens) ? ` · last task ${fmtTokens(totalTokens(u.lastTaskTokens))}` : '';
-    usageTokens.hidden = false;
-    usageTokens.textContent = `${fmtTokens(totalTokens(t))} tokens${last} · read ${fmtTokens(read)} (${read ? Math.round((t.cacheRead / read) * 100) : 0}% from cache), written ${fmtTokens(t.output)}`;
+// ---------------- Extend limit ----------------
+
+const WRAP_PCT = 90;
+const extendBtn = $<HTMLButtonElement>('extendBtn');
+const extendShare = $<HTMLInputElement>('extendShare');
+const extendBudget = $<HTMLInputElement>('extendBudget');
+let extendMode: 'plan' | 'usd' = 'plan';
+extendBtn.addEventListener('click', () => {
+  $('extendBox').hidden = false;
+  $('extendNow').textContent = 'Reading your limit…';
+  $('extendPlan').hidden = $('extendUsd').hidden = true;
+  ($('extendGo') as HTMLButtonElement).disabled = true;
+  vscode.postMessage({ type: 'extendInfo' });
+});
+$('extendCancel').addEventListener('click', () => ($('extendBox').hidden = true));
+extendShare.addEventListener('input', () => ($('extendOut').textContent = `${extendShare.value}%`));
+$('extendGo').addEventListener('click', () => {
+  const amount = extendMode === 'plan' ? Number(extendShare.value) : Number(extendBudget.value);
+  if (!(amount > 0)) return;
+  ($('extendGo') as HTMLButtonElement).disabled = true;
+  vscode.postMessage({ type: 'extend', amount });
+});
+
+/** Fresh numbers from your 5-hour limit: you can add up to what's left of it. */
+function showExtend(m: { mode: 'plan' | 'usd'; windowUsed?: number; resetsAt: string | null; share: number; used: number; budget: number; usedUsd: number }): void {
+  extendMode = m.mode;
+  ($('extendGo') as HTMLButtonElement).disabled = false;
+  if (m.mode === 'plan') {
+    const left = m.windowUsed !== undefined ? Math.max(0, 100 - m.windowUsed) : 100;
+    $('extendNow').textContent =
+      m.windowUsed !== undefined
+        ? `Your 5-hour limit: ${m.windowUsed}% used, ${left}% left${m.resetsAt ? ` · resets ${whenReset(m.resetsAt)}` : ''}. This session: ${pts(m.used)} of ${m.share}% used.`
+        : `Your limit couldn't be read right now. This session: ${pts(m.used)} of ${m.share}% used.`;
+    extendShare.max = String(Math.max(1, left));
+    extendShare.value = String(Math.min(Math.max(1, left), Number(extendShare.value) || 10));
+    $('extendOut').textContent = `${extendShare.value}%`;
+    $('extendPlan').hidden = false;
+    if (left < 1) {
+      $('extendNow').textContent += ' Nothing left to add until it resets.';
+      ($('extendGo') as HTMLButtonElement).disabled = true;
+    }
+  } else {
+    $('extendNow').textContent = `This session: ${usd(m.usedUsd)} of ${usd(m.budget)} used (Claude Code's estimate).`;
+    $('extendUsd').hidden = false;
   }
 }
 
@@ -437,6 +516,8 @@ function onEnded(reason: string): void {
   endBtn.disabled = true;
   stopBtn.hidden = true;
   copyBtn.disabled = true;
+  extendBtn.hidden = true;
+  $('extendBox').hidden = true;
   setStatus('off', 'Session ended');
   timerEl.textContent = '';
   addActivity('info', `Session ended: ${reason}. ${peerName ? `${peerName}'s` : 'Their'} project was deleted from this computer.`);

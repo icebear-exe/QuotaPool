@@ -24,6 +24,9 @@ import {
 } from '../../../shared/protocol';
 
 import { follow } from './follow';
+import { renderTokenDetails } from './tokens';
+import { keepButtonsVisible } from './theme';
+keepButtonsVisible();
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
 
@@ -53,7 +56,7 @@ const usageBar = $('usageBar');
 const usageLeft = $('usageLeft');
 const usageDetail = $('usageDetail');
 const modelSel = $<HTMLSelectElement>('model');
-const usageTokens = $('usageTokens');
+const usageTokens = $<HTMLDetailsElement>('usageTokens');
 
 // Bottom-of-log "working" line and the "jump to latest" button.
 const working = el('div', 'working');
@@ -100,6 +103,21 @@ let selectedLevel = 'balanced';
 let contextToSend: { title: string; level: string; text: string; tokens: number; masked: number } | null = null;
 let contextSent = false;
 let termCmds = 0;
+/** Link state, for knowing whether a message can reach the sharer right now. */
+let linkUp = false;
+/** Messages held while the sharer is unreachable; sent in order once it's back. */
+const outbox: { h: Header; body?: Uint8Array }[] = [];
+/** The task a stop was asked for (kept until the sharer confirms it ended). */
+let stopAsked: string | null = null;
+let stopRetry: ReturnType<typeof setTimeout> | null = null;
+/** Claude wrote a hand-over before the limit ran out. */
+let handoverSeen = false;
+let limitShown = false;
+/** A prompt went out from the outbox: the next hello can't tell us about it yet. */
+let skipResync = false;
+let appliedCount = 0;
+/** Folder groups the user opened or closed in Files changed (kept across updates). */
+const groupOpen = new Map<string, boolean>();
 /** Display names (both optional): yours, sent in hello; the sharer's, from the invite and their hello. */
 let myName = '';
 let sharerName = '';
@@ -209,6 +227,7 @@ window.addEventListener('message', (e) => {
 });
 
 let testMode = false;
+let sandboxNoted = false;
 function runTestAction(action: string, text?: string): void {
   if (action === 'join') $('joinBtn').click();
   else if (action === 'prompt') {
@@ -314,9 +333,15 @@ function onState(s: LinkState, peerOnline: boolean): void {
     helloSent = false;
     peerHello = false;
   }
+  const wasUp = linkUp;
+  linkUp = peerOnline && (s === 'relay' || s === 'p2p');
+  if (!linkUp && wasUp && currentTurn) note(`Connection lost. Claude keeps working on ${sharers()} machine; this panel catches up when it reconnects.`, 'meta');
   if (peerOnline && !helloSent && (s === 'relay' || s === 'p2p')) {
     helloSent = true;
     void send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: sharing, name: myName || undefined });
+    // Anything held while offline (a prompt, a stop), in order.
+    if (outbox.some((m) => m.h.t === 'prompt')) skipResync = true;
+    for (const m of outbox.splice(0)) void send(m.h, m.body);
     if (contextToSend && !contextSent) {
       contextSent = true;
       const c = contextToSend;
@@ -349,9 +374,19 @@ function onMessage(m: Message): void {
       }
       if (h.exp) expAt = h.exp;
       tickTimer();
+      // Reconnected: a task we still show as running may have ended while we were away.
+      if (skipResync) skipResync = false;
+      else if (currentTurn && h.busy !== undefined && h.busy !== currentTurn) {
+        const queued = h.busy === null ? '' : ' Claude is busy with another task.';
+        endTurn();
+        note(`The task ended while you were disconnected, so some of Claude's replies may be missing here. Its file changes still arrive.${queued} Ask “summarize what you just did” to catch up.`, 'meta');
+      } else if (currentTurn && stopAsked === currentTurn) void send({ t: 'cancel', id: currentTurn });
       if (h.models?.length) setModels(h.models);
       if (h.usage) renderUsage(h.usage);
-      if (h.sandbox === false) note(`${cap(sharer())} runs commands without the sandbox and approves each one, so commands may wait.`);
+      if (h.sandbox === false && !sandboxNoted) {
+        sandboxNoted = true;
+        note(`${cap(sharer())}'s computer has no command sandbox, so QuotaPool's command guard keeps Claude inside your project's folder there.`, 'meta');
+      }
       if (sharing && !h.hasWorkspace && !snapshotRequested) {
         snapshotRequested = true;
         hint.textContent = 'Packing your project…';
@@ -380,9 +415,7 @@ function onMessage(m: Message): void {
       break;
     case 'turn_done':
       if (h.id === currentTurn) {
-        currentTurn = null;
-        assistantBubble = null;
-        stopWorking();
+        endTurn();
         const meta = [
           modelFamily(h.model),
           h.ms ? `${(h.ms / 1000).toFixed(1)}s` : '',
@@ -404,6 +437,25 @@ function onMessage(m: Message): void {
     case 'usage':
       renderUsage(h.usage);
       break;
+    case 'auto':
+      // The sharer's side starts the hand-over itself when the limit is nearly used up.
+      handoverSeen = true;
+      currentTurn = h.id;
+      assistantBubble = null;
+      note(h.text, 'meta');
+      bubble('user', 'Hand-over: what is done, what changed, and what is left to do.');
+      startWorking();
+      updateComposer();
+      break;
+    case 'notice':
+      if (h.kind === 'limit') showLimit();
+      else {
+        limitShown = false;
+        $('limitBox').hidden = true;
+        note(h.text.replace('The sharer', cap(sharer())), 'info');
+      }
+      updateComposer();
+      break;
     case 'error':
       note(h.message, 'error');
       break;
@@ -415,7 +467,59 @@ function onMessage(m: Message): void {
 
 function send(h: Header, body?: Uint8Array): Promise<void> {
   if (!link) return Promise.resolve();
+  // The relay drops messages for a peer that isn't connected: hold them until it's back.
+  if (!linkUp && h.t !== 'hello') {
+    outbox.push({ h, body });
+    return Promise.resolve();
+  }
   return link.send(h, body).catch((e) => note(`Could not send: ${(e as Error).message}`, 'error'));
+}
+
+/** The current task is over (finished, stopped, or ended while offline). */
+function endTurn(): void {
+  currentTurn = null;
+  assistantBubble = null;
+  stopAsked = null;
+  if (stopRetry) clearTimeout(stopRetry);
+  stopRetry = null;
+  stopBtn.disabled = false;
+  stopBtn.textContent = 'Stop';
+  stopWorking();
+}
+
+/**
+ * Stop the current task. Works offline too: the stop waits in the outbox and goes out
+ * as soon as the connection is back, and it's sent again if the sharer doesn't answer.
+ */
+function requestStop(): void {
+  if (!currentTurn || ending) return;
+  const id = currentTurn;
+  stopAsked = id;
+  stopBtn.disabled = true;
+  stopBtn.textContent = 'Stopping…';
+  note(linkUp ? 'Stopping…' : `You're offline. Claude will be stopped as soon as the connection is back.`, 'meta');
+  void send({ t: 'cancel', id });
+  const retry = () => {
+    if (currentTurn !== id || ended) return;
+    if (linkUp && !outbox.some((m) => m.h.t === 'cancel')) void send({ t: 'cancel', id });
+    stopRetry = setTimeout(retry, 15_000);
+  };
+  if (stopRetry) clearTimeout(stopRetry);
+  stopRetry = setTimeout(retry, 15_000);
+}
+
+/** The allocation is used up. The session stays open so the sharer can extend it. */
+function showLimit(): void {
+  if (limitShown) return;
+  limitShown = true;
+  const changed = appliedCount + pendingFiles;
+  const files = sharing ? (changed ? ` ${changed} changed file${changed === 1 ? ' is' : 's are'} on your side under Files changed.` : ' No files were changed.') : '';
+  const next = handoverSeen
+    ? 'Claude wrote a hand-over above with what is left to do.'
+    : 'Claude was stopped before it could write a hand-over. After an extension, ask “what is left from the last task?”.';
+  $('limitText').textContent = `Ask ${sharer()} to extend it (they click Extend limit), or end the session.${files}`;
+  $('limitBox').hidden = false;
+  note(`The limit ${sharer()} shared is used up.${files} ${next} The session stays open in case ${sharer()} extends it.`, 'ended');
 }
 
 async function sendSnapshot(zip: Uint8Array, files: number, skipped: number): Promise<void> {
@@ -444,16 +548,13 @@ input.addEventListener('keydown', (e) => {
 });
 input.addEventListener('input', autoGrow);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && currentTurn && !ending) {
+  if (e.key === 'Escape' && currentTurn && !ending && stopAsked !== currentTurn) {
     e.preventDefault();
-    void send({ t: 'cancel', id: currentTurn });
-    note('Stopping…', 'meta');
+    requestStop();
   }
 });
 modelSel.addEventListener('change', () => usage && renderUsage(usage));
-stopBtn.addEventListener('click', () => {
-  if (currentTurn) void send({ t: 'cancel', id: currentTurn });
-});
+stopBtn.addEventListener('click', requestStop);
 confirmClick(endBtn, 'Click again to end', () => {
   if (ended || ending) return;
   ending = true;
@@ -469,7 +570,7 @@ wrapBtn.addEventListener('click', () => {
   if (currentTurn) {
     // Stop the current task first, then wrap up as soon as it reports back.
     wrapPending = true;
-    void send({ t: 'cancel', id: currentTurn });
+    requestStop();
     note('Stopping the current task, then Claude will wrap up.', 'meta');
     updateComposer();
     return;
@@ -524,7 +625,7 @@ function updateComposer(): void {
   endBtn.disabled = ended || ending;
   modelSel.disabled = !ready || ended || ending || models.length === 0;
   sendBtn.disabled = !can;
-  stopBtn.hidden = !currentTurn;
+  stopBtn.hidden = !currentTurn || currentTurn.startsWith('auto-');
   input.placeholder = ended
     ? 'Session ended'
     : ready
@@ -538,8 +639,10 @@ function updateComposer(): void {
       : currentTurn
         ? 'Esc to stop'
         : usage?.state === 'exhausted'
-          ? `The limit ${sharer()} shared is used up.`
-          : '';
+          ? `The limit is used up: waiting for ${sharer()} to extend it.`
+          : !linkUp && ready
+            ? 'Offline: messages are sent when the connection is back.'
+            : '';
 }
 
 // ---------------- rendering ----------------
@@ -595,21 +698,31 @@ function renderEvent(ev: AgentEvent): void {
 
 function renderFiles(files: { path: string; op: string; size: number }[], applied: { path: string; op: string; created: boolean }[]): void {
   pendingFiles = files.length;
-  // Applied files, newest last, each with Undo.
+  appliedCount = applied.length;
+  const total = files.length + applied.length;
+  $('filesCount').textContent = total ? `· ${total}` : '';
+  // Applied files, grouped by folder (a skill or a generated folder can be dozens of files).
   appliedBox.hidden = applied.length === 0;
-  appliedList.replaceChildren();
-  for (const a of applied) {
-    const li = el('li', 'file');
-    const name = el('button', 'link', a.path);
-    name.title = a.op === 'delete' ? `${a.path} (deleted)` : `Open ${a.path}`;
-    if (a.op !== 'delete') name.addEventListener('click', () => vscode.postMessage({ type: 'openFile', path: a.path }));
-    const tag = el('span', `tag ${a.op}`, a.op === 'delete' ? 'deleted' : a.created ? 'new' : 'changed');
-    const undo = el('button', 'small secondary', 'Undo');
-    undo.title = a.created ? 'Remove this new file' : 'Put back your version from before Claude changed it';
-    undo.addEventListener('click', () => vscode.postMessage({ type: 'undo', paths: [a.path] }));
-    li.append(name, tag, undo);
-    appliedList.append(li);
-  }
+  appliedList.replaceChildren(
+    ...groupByFolder(applied, (a) => {
+      const li = el('li', 'file');
+      li.append(fileName(a.path, a.op === 'delete' ? `${a.path} (deleted)` : `Open ${a.path}`, a.op === 'delete' ? null : () => vscode.postMessage({ type: 'openFile', path: a.path })));
+      const tag = el('span', `tag ${a.op}`, a.op === 'delete' ? 'deleted' : a.created ? 'new' : 'changed');
+      const undo = el('button', 'small secondary', 'Undo');
+      undo.title = a.created ? 'Remove this new file from your project' : 'Put back your version from before Claude changed it';
+      undo.addEventListener('click', () => vscode.postMessage({ type: 'undo', paths: [a.path] }));
+      li.append(tag, undo);
+      return li;
+    }, (paths) => {
+      const undo = el('button', 'small secondary', 'Undo folder');
+      undo.title = 'Undo every change in this folder';
+      undo.addEventListener('click', (e) => {
+        e.preventDefault();
+        vscode.postMessage({ type: 'undo', paths });
+      });
+      return undo;
+    }),
+  );
   filesEl.replaceChildren();
   applyAll.disabled = discardAll.disabled = files.length === 0;
   $('pendingActions').hidden = files.length === 0 && (autoApply || applied.length > 0);
@@ -617,19 +730,71 @@ function renderFiles(files: { path: string; op: string; size: number }[], applie
     if (!applied.length) filesEl.append(el('li', 'muted', autoApply ? 'No changes yet. They are applied as soon as they arrive.' : 'No changes waiting.'));
     return;
   }
-  for (const f of files) {
-    const li = el('li', 'file');
-    const name = el('button', 'link', f.path);
-    name.title = `${f.path} (click to compare with your version)`;
-    name.addEventListener('click', () => vscode.postMessage({ type: 'viewDiff', path: f.path }));
-    const tag = el('span', `tag ${f.op}`, f.op === 'delete' ? 'deleted' : 'changed');
-    const ok = el('button', 'small', 'Apply');
-    ok.addEventListener('click', () => vscode.postMessage({ type: 'apply', paths: [f.path] }));
-    const no = el('button', 'small secondary', 'Discard');
-    no.addEventListener('click', () => vscode.postMessage({ type: 'discard', paths: [f.path] }));
-    li.append(name, tag, ok, no);
-    filesEl.append(li);
+  filesEl.append(
+    ...groupByFolder(files, (f) => {
+      const li = el('li', 'file');
+      li.append(fileName(f.path, `${f.path}: click to compare with your version`, () => vscode.postMessage({ type: 'viewDiff', path: f.path })));
+      const tag = el('span', `tag ${f.op}`, f.op === 'delete' ? 'deleted' : 'changed');
+      const ok = el('button', 'small', 'Apply');
+      ok.title = 'Write this change to your project';
+      ok.addEventListener('click', () => vscode.postMessage({ type: 'apply', paths: [f.path] }));
+      const no = el('button', 'small secondary', 'Discard');
+      no.title = 'Drop this change; your file stays as it is';
+      no.addEventListener('click', () => vscode.postMessage({ type: 'discard', paths: [f.path] }));
+      li.append(tag, ok, no);
+      return li;
+    }),
+  );
+}
+
+/** A file name that shows the file, with its folder in the tooltip (long paths don't wrap). */
+function fileName(path: string, title: string, onClick: (() => void) | null): HTMLElement {
+  const i = path.lastIndexOf('/');
+  const b = el('button', 'link file-name');
+  b.append(el('span', 'fn', path.slice(i + 1)));
+  b.title = title;
+  if (onClick) b.addEventListener('click', onClick);
+  else b.disabled = true;
+  return b;
+}
+
+/**
+ * Files grouped by folder. Small lists stay flat; folders with several files fold into a
+ * collapsible row ("web/video/skills/ · 24 files"), closed by default once the list is long.
+ */
+function groupByFolder<T extends { path: string }>(
+  items: T[],
+  row: (item: T) => HTMLElement,
+  groupAction?: (paths: string[]) => HTMLElement,
+): HTMLElement[] {
+  const groups = new Map<string, T[]>();
+  for (const it of items) {
+    const i = it.path.lastIndexOf('/');
+    const dir = i < 0 ? '' : it.path.slice(0, i + 1);
+    (groups.get(dir) ?? groups.set(dir, []).get(dir)!).push(it);
   }
+  const long = items.length > 8;
+  const out: HTMLElement[] = [];
+  for (const [dir, list] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const ul = el('ul', 'files');
+    ul.append(...list.map(row));
+    if (!dir || (list.length === 1 && !long)) {
+      // Root files (or a lone file in a short list): show the folder in front of the name.
+      if (dir) ul.querySelectorAll('.fn').forEach((n) => n.prepend(el('span', 'dir', dir)));
+      out.push(ul);
+      continue;
+    }
+    const d = el('details', 'file-group');
+    d.open = groupOpen.get(dir) ?? !long;
+    d.addEventListener('toggle', () => groupOpen.set(dir, d.open));
+    const s = el('summary');
+    s.title = dir;
+    s.append(el('span', 'dir-name', dir), el('span', 'muted count', `${list.length} file${list.length === 1 ? '' : 's'}`));
+    if (groupAction) s.append(groupAction(list.map((x) => x.path)));
+    d.append(s, ul);
+    out.push(d);
+  }
+  return out;
 }
 
 function bubble(who: 'user' | 'assistant', text: string): HTMLElement {
@@ -978,32 +1143,16 @@ function usageSummary(u: Usage): string {
   return `You used about ${usd(u.usedUsd)} over ${tasks}.`;
 }
 
-/** "1.2M tokens · last task 84k" plus a breakdown people can read. */
-function renderTokens(el: HTMLElement, t?: TokenCounts, last?: TokenCounts): void {
-  if (!t || totalTokens(t) === 0) {
-    el.hidden = true;
-    return;
-  }
-  el.hidden = false;
-  const read = t.input + t.cacheRead + t.cacheWrite;
-  const cachedPct = read ? Math.round((t.cacheRead / read) * 100) : 0;
-  el.replaceChildren();
-  const strong = document.createElement('strong');
-  strong.textContent = `${fmtTokens(totalTokens(t))} tokens`;
-  el.append(strong, document.createTextNode(last && totalTokens(last) ? ` · last task ${fmtTokens(totalTokens(last))}` : ''));
-  const br = document.createElement('span');
-  br.className = 'muted tok-detail';
-  br.textContent = `Read ${fmtTokens(read)} (${cachedPct}% from cache) · written ${fmtTokens(t.output)}`;
-  el.append(br);
-  el.title = `New input: ${t.input.toLocaleString()}\nFrom cache: ${t.cacheRead.toLocaleString()}\nWritten to cache: ${t.cacheWrite.toLocaleString()}\nOutput: ${t.output.toLocaleString()}`;
-}
-
 function renderUsage(u: Usage): void {
   usage = u;
-  renderTokens(usageTokens, u.tokens, u.lastTaskTokens);
+  renderTokenDetails(usageTokens, u.tokens, u.lastTaskTokens);
+  if (u.state !== 'exhausted' && limitShown) {
+    limitShown = false;
+    $('limitBox').hidden = true;
+  }
   usageBox.classList.toggle('warn', u.state === 'warn');
   usageBox.classList.toggle('exhausted', u.state === 'exhausted');
-  const live = u.live ? ' · updating every minute' : '';
+  const live = u.live ? ' · live' : '';
   const tasks = `${u.tasks} task${u.tasks === 1 ? '' : 's'} done`;
   const setBar = (ratio: number) => {
     const p = pct(ratio);
@@ -1025,15 +1174,17 @@ function renderUsage(u: Usage): void {
     usagePct.textContent = pts(u.plan.used);
     usageLabel.textContent = `of ${u.plan.share}% used`;
     setBar(allocationRatio(u) ?? 0);
-    usageLeft.textContent = u.state === 'exhausted' ? 'All used up. No new tasks can start.' : `${pts(remaining)} left${more(remaining, u.plan.lastTask)}`;
-    usageDetail.textContent = `${cap(sharer())} shared ${u.plan.share}% of their 5-hour Claude limit. All numbers here are % of that limit. · ${tasks}${live}`;
+    usageLeft.textContent = u.state === 'exhausted' ? 'All used up.' : `${pts(remaining)} left${more(remaining, u.plan.lastTask)}`;
+    usageDetail.textContent = `${tasks}${live}`;
+    usageDetail.title = `${cap(sharer())} shared ${u.plan.share}% of their 5-hour Claude limit. All numbers here are % of that limit.`;
   } else if (u.budgetUsd > 0) {
     const remaining = Math.max(0, u.budgetUsd - u.usedUsd);
     usagePct.textContent = usd(u.usedUsd);
     usageLabel.textContent = `of ${usd(u.budgetUsd)} used`;
     setBar(u.usedUsd / u.budgetUsd);
-    usageLeft.textContent = u.state === 'exhausted' ? 'All used up. No new tasks can start.' : `${usd(remaining)} left${more(remaining, u.lastTaskUsd)}`;
-    usageDetail.textContent = `${cap(sharer())} shared ${usd(u.budgetUsd)} of Claude usage (Claude Code's cost estimate). · ${tasks}${live}`;
+    usageLeft.textContent = u.state === 'exhausted' ? 'All used up.' : `${usd(remaining)} left${more(remaining, u.lastTaskUsd)}`;
+    usageDetail.textContent = `${tasks}${live}`;
+    usageDetail.title = `${cap(sharer())} shared ${usd(u.budgetUsd)} of Claude usage (Claude Code's cost estimate).`;
   } else {
     usagePct.textContent = usd(u.usedUsd);
     usageLabel.textContent = 'used · no limit';

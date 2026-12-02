@@ -178,7 +178,7 @@ async function main(): Promise<void> {
   const sandboxOn = args.sandbox && sandboxSupported();
   const how = args.ask ? 'you approve each command' : 'commands auto-run through the command guard';
   console.log(`Sandbox: ${sandboxOn ? 'on' : args.sandbox ? `not available on Windows (${how})` : `OFF (${how})`}`);
-  console.log('Type "status", "stop" or "end" here. Ctrl+C also ends the session.\n');
+  console.log('Type "status", "stop", "extend <amount>" or "end" here. Ctrl+C also ends the session.\n');
   if (args.inviteFile) await import('node:fs/promises').then((f) => f.writeFile(args.inviteFile!, rs.invite));
 
   process.on('SIGINT', () => void session.shutdown('the sharer ended the session'));
@@ -187,7 +187,12 @@ async function main(): Promise<void> {
     if (cmd === 'status') console.log(session.usageLine());
     else if (cmd === 'stop') void session.stopTask().then((ok) => console.log(ok ? 'Stopping the current task…' : 'Claude is not working on anything.'));
     else if (cmd === 'end' || cmd === 'quit' || cmd === 'exit') void session.shutdown('the sharer ended the session');
-    else console.log('Commands: status, stop, end');
+    else if (/^extend\s+\d+(\.\d+)?$/.test(cmd))
+      void session
+        .extend(Number(cmd.split(/\s+/)[1]))
+        .then(() => console.log(session.usageLine()))
+        .catch((e) => console.log((e as Error).message));
+    else console.log(`Commands: status, stop, extend <${session.planMode ? '% of your 5-hour limit' : 'dollars'}>, end`);
   });
 
   await link.start();

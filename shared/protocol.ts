@@ -151,6 +151,11 @@ export type Header =
       chatOnly?: boolean;
       /** Optional display name of whoever sends this hello. */
       name?: string;
+      /**
+       * Sharer -> recipient: the task Claude is working on now (null = idle). After a
+       * reconnect the recipient uses it to clear a task that ended while it was offline.
+       */
+      busy?: string | null;
     }
   | { t: 'sig'; sdp?: { type: string; sdp: string }; cand?: { candidate: string; sdpMid: string | null } }
   | { t: 'snapshot'; files: number } // body: zip of the project
@@ -166,6 +171,11 @@ export type Header =
   | { t: 'usage'; usage: Usage }
   | { t: 'patch'; id: string; files: PatchFile[]; skipped?: string[]; final?: boolean } // body: zip of written files
   | { t: 'error'; message: string }
+  // Sharer -> recipient: the sharer started a task on its own (the hand-over written
+  // when the limit is nearly used up). Events and turn_done follow with this id.
+  | { t: 'auto'; id: string; text: string }
+  // Sharer -> recipient: something the recipient should know (limit extended, limit reached).
+  | { t: 'notice'; text: string; kind?: 'info' | 'limit' }
   // Recipient -> sharer: please end (sharer sends the final changes first).
   // Sharer -> recipient: the session is over; nothing more will follow.
   | { t: 'end'; reason: string };

@@ -79,8 +79,11 @@ node dist/agent.mjs share --relay https://quotapool-relay.<you>.workers.dev --sh
 
 - **Sharer**: `settingSources: []` (no project hooks, MCP or settings), file tools limited
   to the workspace, commands in Claude Code's sandbox (Seatbelt / bubblewrap; credential
-  dirs unreadable; network allowlist), minimal env, `persistSession: false`, workspace
-  deleted on end, crash or next start.
+  dirs unreadable; writes only inside the workspace, with `HOME`/`TMPDIR` pointed there via
+  `CLAUDE_ENV_FILE`; downloads from any host), minimal env,
+  `persistSession: false`, workspace deleted on end, crash or next start. Installs and
+  downloads (`node_modules`, `.venv`, `.agents`, caches) stay in the workspace and are never
+  sent back.
 - **Sharer without a sandbox** (native Windows, or `quotapool.sandbox` off): commands
   auto-run through `agent/src/guard.ts`, which refuses absolute/home/`..` paths outside
   the workspace, credentials, admin, registry, services, installs, uploads and remote

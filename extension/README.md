@@ -33,7 +33,12 @@ Both of you must use the same relay URL, so you may need to switch.
 
 - **Share a % of your 5-hour limit**: slider over your live plan usage (same data as
   `/usage`), with an estimate of how many tasks it covers. API-key users share a $ amount.
-- **Hard cap**: the session stops when the share is used up; usage updates every minute.
+- **Hand-over, not a cliff**: at 90% of the share Claude stops and writes what's done,
+  what changed and what's left, so you can carry on later. At 100% it stops.
+- **Extend limit**: when the share runs out the session stays open; the sharer adds more
+  from their live 5-hour limit in one click and you keep going.
+- **Survives a dropped connection**: Stop and messages wait while offline and go out on
+  reconnect; anything the sharer sends meanwhile is held until you're back.
 - **Continue a session that hit its limit**: carry an earlier Claude Code session over as
   context (overview, balanced or deep), with secrets masked and tool output dropped.
 - **Live view**: messages, tool calls and a terminal of the commands Claude runs.
@@ -67,7 +72,10 @@ its sha512.
 
 - **Sharer**: Claude runs with no project hooks, MCP servers or settings, in Claude Code's
   sandbox (writes limited to the temp copy, `~/.ssh`, `~/.aws`, `~/.claude`… unreadable,
-  network allowlist). No transcripts are saved; the copy is deleted when the session ends.
+  commands can write only inside the temp copy; their home and temp folders point there too).
+  Claude can download what a task needs from any site; installs, downloads and tool folders
+  stay in the copy and are never sent back. No transcripts are saved; the copy is deleted
+  when the session ends.
 - **Sharer on Windows** (no sandbox there): commands auto-run through a command guard that
   blocks anything outside the shared folder, credentials, system changes, uploads and
   remote scripts, and Claude is told the same rules. Untick *Auto-run* to approve each one.
