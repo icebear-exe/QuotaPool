@@ -1,6 +1,7 @@
 // The sharer's side of one session, independent of where it runs (CLI or VS Code).
 // It owns the workspace and Claude; the caller owns the network link and the UI.
 
+import { friendlyError } from '../../shared/errors';
 import {
   Header,
   Invite,
@@ -8,6 +9,7 @@ import {
   Message,
   ModelChoice,
   cleanName,
+  maskText,
   PlanLimits,
   allocationRatio,
   PROTOCOL_VERSION,
@@ -400,6 +402,7 @@ export class SharerSession {
   /** Stop the task Claude is working on (the session keeps going). */
   async stopTask(): Promise<boolean> {
     if (!this.busy) return false;
+    this.stopNote ??= `Stopped by ${this.o.name ? cleanName(this.o.name) || 'the sharer' : 'the sharer'}.`;
     await this.engine.interrupt();
     return true;
   }
@@ -408,7 +411,8 @@ export class SharerSession {
     try {
       await this.handleInner(m);
     } catch (e) {
-      await this.send({ t: 'error', message: (e as Error).message });
+      this.d.print(`Error: ${(e as Error).message}`);
+      await this.send({ t: 'error', message: friendlyError((e as Error).message) });
     }
   }
 
@@ -447,7 +451,7 @@ export class SharerSession {
         if (this.ws.ready) await this.send({ t: 'ready', files: this.ws.fileCount, bytes: this.ws.bytes });
         break;
       case 'snapshot': {
-        if (!m.body) throw new Error('snapshot without data');
+        if (!m.body) throw new Error("Your project didn't arrive. Leave the session and join again to send it once more.");
         const t0 = Date.now();
         if (this.ws.ready) {
           await this.ws.destroy();
@@ -470,6 +474,7 @@ export class SharerSession {
         break;
       case 'cancel': {
         if (this.busy === h.id) {
+          this.stopNote ??= 'Stopped.';
           await this.engine.interrupt();
           break;
         }
@@ -517,7 +522,7 @@ export class SharerSession {
       const model = this.models.some((c) => c.id && c.id === h.model) ? h.model : undefined;
       if (h.conclude) this.concludeAfter = h.id;
       const shown =
-        (model ? `[${modelFamily(model)}] ` : '') + (auto ? '(hand-over: limit nearly used)' : h.conclude ? '(wrap up requested)' : h.text.slice(0, 200));
+        (model ? `[${modelFamily(model)}] ` : '') + (auto ? '(hand-over: limit nearly used)' : h.conclude ? '(wrap up requested)' : h.private ? `${maskText(h.text.slice(0, 200))} (hidden by them)` : h.text.slice(0, 200));
       this.d.print(`> ${shown}`);
       this.d.onActivity?.({ kind: 'prompt', text: shown });
       if (this.lateTimer) {
@@ -556,7 +561,8 @@ export class SharerSession {
       if (r.model) this.lastModel = r.model;
       if (r.tokens) this.lastTaskTokens = r.tokens;
       await this.sendChanges(h.id);
-      const error = !r.ok && this.stopNote ? this.stopNote : r.error;
+      if (!r.ok && r.error) this.d.print(`  Claude Code reported: ${r.error}`);
+      const error = r.ok ? undefined : this.stopNote ?? friendlyError(r.error, 'Claude could not finish this request. Send it again to retry.');
       await this.send({ t: 'turn_done', id: h.id, ...r, error, points: this.o.planShare ? this.planLastTask : undefined });
       const u = await this.publishUsage();
       this.d.print(`  ${this.usageLine()}`);
@@ -578,7 +584,8 @@ export class SharerSession {
         });
       }
     } catch (e) {
-      await this.send({ t: 'turn_done', id: h.id, ok: false, error: (e as Error).message });
+      this.d.print(`  Task failed: ${(e as Error).message}`);
+      await this.send({ t: 'turn_done', id: h.id, ok: false, error: friendlyError((e as Error).message) });
     } finally {
       this.stopTimers();
       this.busy = null;

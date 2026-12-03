@@ -11,6 +11,8 @@
 export interface Follower {
   /** Scroll to the end and follow again (e.g. "Jump to latest"). */
   pin(): void;
+  /** Follow again unless the user touched the box in the last `ms` (e.g. a new command started). */
+  pinIfIdle(ms: number): void;
   readonly following: boolean;
 }
 
@@ -46,18 +48,25 @@ export function follow(
   };
   box.addEventListener('wheel', (e) => e.deltaY < 0 && stop(), { passive: true });
   box.addEventListener('keydown', (e) => ['ArrowUp', 'PageUp', 'Home'].includes(e.key) && stop());
+  // Only scrolling *up* by the user unpins: content growing between our scroll and the
+  // browser's scroll event must not look like the user leaving the end.
+  let lastTop = 0;
   box.addEventListener('scroll', () => {
+    const up = box.scrollTop < lastTop - 2;
+    lastTop = box.scrollTop;
     if (atEnd()) {
       if (!following) {
         following = true;
         o.onFollow?.();
       }
-    } else if (Date.now() - lastInput < 1500) following = false;
+    } else if (up && Date.now() - lastInput < 1500) following = false;
   });
 
   new MutationObserver(() => {
-    if (following) toEnd();
-    else o.onMissed?.();
+    if (!following) return o.onMissed?.();
+    toEnd();
+    // Once more after layout (long output can wrap and grow after the first measure).
+    setTimeout(toEnd, 50);
   }).observe(box, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(toEnd).observe(box);
   window.addEventListener('focus', toEnd);
@@ -68,6 +77,9 @@ export function follow(
       following = true;
       toEnd();
       o.onFollow?.();
+    },
+    pinIfIdle(ms: number) {
+      if (!following && Date.now() - lastInput > ms) this.pin();
     },
     get following() {
       return following;

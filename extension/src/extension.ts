@@ -242,7 +242,7 @@ class Session {
             }
           })(),
         });
-        if (folders.length) await this.sendSessions(0);
+        await this.sendSessions(0);
         break;
       }
       case 'listSessions':

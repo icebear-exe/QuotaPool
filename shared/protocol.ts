@@ -165,7 +165,7 @@ export type Header =
   | { t: 'ready'; files: number; bytes: number }
   // body: zip of locally changed files (may be empty). conclude = "wrap up": the sharer
   // uses its own wrap-up instructions and ends the session after this task.
-  | { t: 'prompt'; id: string; text: string; deletes: string[]; conclude?: boolean; model?: string }
+  | { t: 'prompt'; id: string; text: string; deletes: string[]; conclude?: boolean; model?: string; /** Don't show the text on the sharer's screen. */ private?: boolean }
   | { t: 'cancel'; id: string }
   // Recipient -> sharer: background from the recipient's own Claude Code session.
   | { t: 'context'; title: string; level: string; text: string; tokens: number }
@@ -391,4 +391,9 @@ export function withZip64(zip: Uint8Array, count: number): Uint8Array {
   o.setUint32(c + 12, cdSize, true);
   o.setUint32(c + 16, cdOff, true);
   return out;
+}
+
+/** "fix the login bug" -> "f** t** l**** b**": enough to see there's a message, not what it says. */
+export function maskText(text: string): string {
+  return text.replace(/[\p{L}\p{N}_]+/gu, (w) => w[0] + '*'.repeat(Math.min(w.length - 1, 8)));
 }

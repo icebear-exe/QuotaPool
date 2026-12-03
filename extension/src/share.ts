@@ -16,6 +16,7 @@ import { SharerSession, createRelaySession } from '../../agent/src/session';
 import { SdkModule, readPlanLimits, sandboxSupported, readAccount, ClaudeAccount } from '../../agent/src/runner';
 import type { PlanLimits } from '../../shared/protocol';
 import { ensureSdk } from './sdk';
+import { friendlyLocalError } from '../../shared/errors';
 import { configuredRelay, ensureRelay, myName, openRelaySetup, refreshStatus, setSharingInfo } from './relay';
 
 // A real dynamic import (the bundler must not turn it into require()).
@@ -281,7 +282,7 @@ class SharePanel {
   private fail(e: unknown): void {
     const message = e instanceof Error ? e.message : String(e);
     this.out.appendLine(`Error: ${message}`);
-    this.post({ type: 'error', message });
+    this.post({ type: 'error', message: friendlyLocalError(message) });
   }
 
   private print = (line: string) => this.out.appendLine(line);

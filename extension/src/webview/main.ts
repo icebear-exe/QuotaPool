@@ -1,6 +1,7 @@
 // Webview: the Claude-style UI plus the network link (relay + WebRTC P2P).
 // Files are handled by the extension host; this side only moves bytes and renders.
 
+import { friendlyError, friendlyLocalError } from '../../../shared/errors';
 import { Link, LinkState } from '../../../shared/link';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -70,7 +71,7 @@ jump.hidden = true;
 logEl.parentElement!.insertBefore(jump, logEl.nextSibling);
 // The chat and the terminal follow new output like a terminal, until the user scrolls up.
 const logFollow = follow(logEl, { onMissed: () => (jump.hidden = false), onFollow: () => (jump.hidden = true) });
-follow(term, { inner: '.cmd-out' });
+const termFollow = follow(term, { inner: '.cmd-out' });
 jump.addEventListener('click', () => logFollow.pin());
 
 let link: Link | null = null;
@@ -216,9 +217,16 @@ window.addEventListener('message', (e) => {
     case 'undone':
       note(`Put back your version of ${m.count} file(s). Claude's copy gets it with your next message.`);
       break;
-    case 'error':
-      note(m.message, 'error');
+    case 'error': {
+      const b = $('joinBtn') as HTMLButtonElement;
+      if (b.classList.contains('spin')) {
+        b.classList.remove('spin');
+        b.textContent = 'Join session';
+        b.disabled = false;
+      }
+      note(friendlyLocalError(m.message), 'error');
       break;
+    }
     case '__test':
       // Only when the extension runs its automated test (QUOTAPOOL_TEST).
       if (testMode) runTestAction(m.action, m.text);
@@ -419,12 +427,14 @@ function onMessage(m: Message): void {
         const meta = [
           modelFamily(h.model),
           h.ms ? `${(h.ms / 1000).toFixed(1)}s` : '',
-          h.tokens ? `${fmtTokens(totalTokens(h.tokens))} tokens` : '',
+          // New tokens only: cache re-reads (Claude Code's setup and the conversation so far,
+          // re-sent every step) are cheap and listed under Token details.
+          h.tokens ? `${fmtTokens(h.tokens.input + h.tokens.cacheWrite + h.tokens.output)} new tokens` : '',
           taskShare(h.costUsd, h.points),
         ]
           .filter(Boolean)
           .join(' · ');
-        if (!h.ok) note(h.error || 'Claude could not finish this request.', 'error');
+        if (!h.ok) note(friendlyError(h.error, 'Claude could not finish this request. Send it again to retry.'), 'error');
         else if (meta) note(`Done · ${meta}`, 'meta');
         updateComposer();
         if (!ended && !ending) input.focus();
@@ -457,7 +467,7 @@ function onMessage(m: Message): void {
       updateComposer();
       break;
     case 'error':
-      note(h.message, 'error');
+      note(friendlyError(h.message), 'error');
       break;
     case 'end':
       finish(`Session ended: ${h.reason}.`);
@@ -472,7 +482,7 @@ function send(h: Header, body?: Uint8Array): Promise<void> {
     outbox.push({ h, body });
     return Promise.resolve();
   }
-  return link.send(h, body).catch((e) => note(`Could not send: ${(e as Error).message}`, 'error'));
+  return link.send(h, body).catch((e) => note(`Could not send: ${friendlyError((e as Error).message, 'the connection is not ready. Try again in a moment.')}`, 'error'));
 }
 
 /** The current task is over (finished, stopped, or ended while offline). */
@@ -614,7 +624,8 @@ async function submit(opts: { conclude?: boolean } = {}): Promise<void> {
   assistantBubble = null;
   if (conclude) ending = true;
   startWorking();
-  await send({ t: 'prompt', id, text, deletes: delta.deletes ?? [], conclude, model }, delta.zip);
+  const hide = !($('showPrompts') as HTMLInputElement).checked;
+  await send({ t: 'prompt', id, text, deletes: delta.deletes ?? [], conclude, model, ...(hide ? { private: true } : {}) }, delta.zip);
   updateComposer();
 }
 
@@ -877,6 +888,8 @@ function termStart(tid: string, cmd: string): void {
   line.append(el('span', 'cmd-prompt', `${promptLabel()} ❯`), el('span', 'cmd-text', cmd), el('span', 'cmd-status', '●'));
   entry.append(line);
   term.append(entry);
+  // A new command brings the terminal back to the end, unless they're reading it right now.
+  termFollow.pinIfIdle(8000);
   termEntries.set(tid, entry);
   termCmds++;
   $('termCount').textContent = `· ${termCmds} command${termCmds === 1 ? '' : 's'}`;
@@ -958,6 +971,7 @@ const ctxMeta = $('ctxMeta');
 const ctxNote = $('ctxNote');
 
 function renderSessions(list: { id: string; title: string; ago: string; prompts: number }[]): void {
+  $('ctxLoading').hidden = true;
   const keep = ctxSel.value;
   ctxSel.replaceChildren(Object.assign(el('option', '', 'Start fresh (no earlier context)'), { value: '' }));
   for (const s of list) {
@@ -976,7 +990,7 @@ function onCtxChange(): void {
   ctxLevels.hidden = !id;
   ctxMeta.hidden = !id;
   if (!id) return;
-  ctxLevels.replaceChildren(el('div', 'muted', 'Reading the session…'));
+  ctxLevels.replaceChildren(el('div', 'muted spin', 'Reading the session… (long sessions take a few seconds)'));
   vscode.postMessage({ type: 'pickSession', id, folder: Number(folderPick.value || 0), share: shareBox.checked && !shareBox.disabled });
 }
 
@@ -1069,9 +1083,16 @@ function updateShareHelp(noFolder = false): void {
 }
 
 shareBox.addEventListener('change', () => updateShareHelp());
-folderPick.addEventListener('change', () => vscode.postMessage({ type: 'listSessions', folder: Number(folderPick.value || 0) }));
+folderPick.addEventListener('change', () => {
+  $('ctxLoading').hidden = false;
+  ctxSel.disabled = true;
+  vscode.postMessage({ type: 'listSessions', folder: Number(folderPick.value || 0) });
+});
 $('joinBtn').addEventListener('click', () => {
-  ($('joinBtn') as HTMLButtonElement).disabled = true;
+  const b = $('joinBtn') as HTMLButtonElement;
+  b.disabled = true;
+  b.classList.add('spin');
+  b.textContent = ctxSel.value ? 'Preparing your earlier session…' : 'Joining…';
   vscode.postMessage({
     type: 'join',
     share: shareBox.checked && !shareBox.disabled,

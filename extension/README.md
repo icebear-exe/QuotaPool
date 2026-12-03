@@ -12,7 +12,7 @@ Open the Command Palette: **⌘ Cmd + Shift + P** on Mac, **Ctrl + Shift + P** o
 
 **Share your Claude** (needs Claude Code, or just the Claude Code extension, signed in)
 1. Run *QuotaPool: Share my Claude*
-2. First time only, pick a relay: **Create my relay** (click **Allow** on the Cloudflare page, up to 5 minutes, free) or paste a relay URL. Then **Done, continue**
+2. First time only, pick a relay: **Create my relay** (click **Allow** on the Cloudflare page, up to 10 minutes the first time, free) or paste a relay URL. Then **Done, continue**
 3. Set the % with the slider, then **Start sharing**
 4. **Copy invite** and send it privately, with your relay URL if they don't have it yet
 
@@ -51,7 +51,7 @@ Both of you must use the same relay URL, so you may need to switch.
   the share last longer.
 - **Chat only**: join without sending any files.
 - **Several sessions at once** per sharer, each with its own invite and limit.
-- **Your own relay in up to 5 minutes**: one click deploys it to your free Cloudflare account.
+- **Your own relay in up to 10 minutes**: one click deploys it to your free Cloudflare account.
   There's no QuotaPool server in between: traffic goes peer-to-peer, or through your own
   relay, end-to-end encrypted either way.
 

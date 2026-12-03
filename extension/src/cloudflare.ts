@@ -300,7 +300,7 @@ class RelayCreator {
       this.h.step('tool', 'done');
       return;
     }
-    this.h.step('tool', 'active', "Downloading Cloudflare's tool (one time, about a minute)…");
+    this.h.step('tool', 'active', "Downloading Cloudflare's tool (one time, takes 2–3 minutes)…");
     await mkdir(base, { recursive: true });
     let privateCache = false;
     await this.retry('tool', 'Downloading Cloudflare’s tool', async () => {

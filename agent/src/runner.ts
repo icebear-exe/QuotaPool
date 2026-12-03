@@ -152,6 +152,13 @@ async function withIdleQuery<T>(loadSdk: () => Promise<SdkModule>, claudePath: s
   }
 }
 
+/** Tools Claude gets on the sharer's machine (unknown names are ignored by Claude Code). */
+const PROJECT_TOOLS = ['Task', 'Agent', 'Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite', 'Skill', 'ToolSearch', 'TaskStop', 'Monitor', 'BashOutput', 'KillShell'];
+const CHAT_TOOLS = ['WebSearch', 'WebFetch'];
+
+/** Longest CLAUDE.md kept in the system prompt (a command-line argument; Windows caps those at 32k characters). */
+const SYSTEM_APPEND_MAX = 8_000;
+
 /** Price-weighted tokens (input 1, output 5, cache read 0.1, cache write 1.25), for live cost estimates. */
 const weighted = (t: TokenCounts) => t.input + 5 * t.output + 0.1 * t.cacheRead + 1.25 * t.cacheWrite;
 /** USD per weighted token before the first task calibrates it (list input price per model family). */
@@ -329,16 +336,30 @@ export class ClaudeEngine implements Engine {
     return addTokens(this.priorTokens, this.queryTokens);
   }
 
+  /**
+   * Earlier-session context goes in front of the next prompt (sent over stdin), never in the
+   * system prompt: that one is a command-line argument, and Windows refuses to start a
+   * program whose command line is over 32k characters ("spawn UNKNOWN").
+   */
   setPriorContext(text: string): void {
-    if (this.q) this.pendingPrefix = text;
-    else this.priorContext = text;
+    this.priorContext = text;
+    this.pendingPrefix = text;
   }
 
   private async start(): Promise<void> {
     const { query } = await this.o.loadSdk();
     const ws = this.o.ws;
     const home = homedir();
-    const instructions = ws.projectInstructions();
+    let instructions = ws.projectInstructions();
+    // A long CLAUDE.md goes with the first prompt too (same command-line limit).
+    let firstPrefix = '';
+    if (instructions.length > SYSTEM_APPEND_MAX) {
+      firstPrefix = `# Project instructions from CLAUDE.md\n\n${instructions}`;
+      instructions = '';
+    }
+    // A restarted Claude starts a fresh conversation: give it the earlier context again.
+    if (this.priorContext && !this.pendingPrefix) this.pendingPrefix = this.priorContext;
+    if (firstPrefix) this.pendingPrefix = this.pendingPrefix ? `${firstPrefix}\n\n---\n\n${this.pendingPrefix}` : firstPrefix;
     this.q = query({
       prompt: this.inbox,
       options: {
@@ -374,11 +395,14 @@ export class ClaudeEngine implements Engine {
           preset: 'claude_code',
           append:
             (this.chatOnly ? CHAT_CONTEXT : REMOTE_CONTEXT + (instructions ? `\n\n# Project instructions from CLAUDE.md\n\n${instructions}` : '')) +
-            `\n\n${this.o.sandbox ? SANDBOX_RULES : SAFETY_RULES}` +
-            (this.priorContext ? `\n\n${this.priorContext}` : ''),
+            `\n\n${this.o.sandbox ? SANDBOX_RULES : SAFETY_RULES}`,
         },
-        // Chat only: files written here would never reach the user, so answer in replies.
-        disallowedTools: this.chatOnly ? ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'] : undefined,
+        // Only the tools a remote task needs. Claude Code's default set (~29 tools) also has
+        // ones that act on the sharer's own account or computer (publishing artifacts,
+        // scheduling cron jobs, notifications, messaging other sessions), and their
+        // definitions alone cost ~17k tokens per request. Chat only: files written here
+        // would never reach the user, so it gets web search and fetch only.
+        tools: this.chatOnly ? CHAT_TOOLS : PROJECT_TOOLS,
         stderr: (d) => this.o.log('[claude]', d.trim()),
       },
     });
@@ -597,6 +621,8 @@ export class ClaudeEngine implements Engine {
       const ok = await this.o.ask(`Run this command from the recipient?\n  $ ${command}\nAllow? [y/N] `);
       return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The sharer declined this command.' };
     }
+    // Belt and braces: nothing outside the tool list (it acts on the sharer's own setup).
+    if (!(this.chatOnly ? CHAT_TOOLS : PROJECT_TOOLS).includes(name)) return { behavior: 'deny', message: 'That tool is not available in a shared session.' };
     return { behavior: 'allow', updatedInput: input };
   };
 }

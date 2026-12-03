@@ -41,7 +41,8 @@
       Pick up where one of your Claude Code sessions stopped. Only your requests and Claude's written replies are sent:
       tool calls and their output are left out, and obvious secrets are masked.
     </p>
-    <select id="ctxSession" aria-label="Session to continue"><option value="">Start fresh (no earlier context)</option></select>
+    <select id="ctxSession" aria-label="Session to continue" disabled><option value="">Start fresh (no earlier context)</option></select>
+    <p id="ctxLoading" class="muted small spin">Looking for your Claude Code sessions…</p>
     <div id="ctxLevels" class="levels" role="radiogroup" aria-label="How much context to share" hidden></div>
     <div id="ctxMeta" class="ctx-meta" hidden>
       <button type="button" id="ctxPreview" class="link" title="Open exactly what will be sent to Claude">Preview what will be sent</button>
@@ -57,6 +58,7 @@
       <textarea id="input" rows="3" placeholder="Waiting for the sharer's machine…" disabled></textarea>
       <div class="actions">
         <span id="hint" class="muted"></span>
+        <label class="check show-prompts" title="On: the sharer sees your messages in their activity list. Off: they see them masked (f*** t** l****). Claude always gets the full message"><input id="showPrompts" type="checkbox" checked> Show my messages to the sharer</label>
         <label class="model-pick" title="Cheaper models (e.g. Sonnet) make the shared limit last longer">
           <span class="sr-only">Model</span>
           <select id="model" disabled aria-label="Model"><option value="">Model: default</option></select>
