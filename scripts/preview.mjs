@@ -43,6 +43,8 @@ const stub = `
 const host = { pending: [], applied: [], auto: true };
 const toPage = (m) => window.postMessage(m, '*');
 window.acquireVsCodeApi = () => ({
+  getState: () => null,
+  setState: () => {},
   postMessage: async (m) => {
     console.log('[host] <-', m.type);
     // Step 1, like the extension: ask for the invite (pre-filled here), then the session options.

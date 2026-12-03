@@ -28,8 +28,20 @@ import { follow } from './follow';
 import { renderTokenDetails } from './tokens';
 import { keepButtonsVisible } from './theme';
 keepButtonsVisible();
-declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
+declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
 const vscode = acquireVsCodeApi();
+/**
+ * This panel's identity for the session. Kept in the panel's state, so reloading the panel
+ * is still "the same window"; another window or computer has a different one and is turned
+ * away while this one is connected.
+ */
+const cid: string = (() => {
+  const st = (vscode.getState() ?? {}) as { cid?: string };
+  if (st.cid) return st.cid;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(16).padStart(2, '0')).join('');
+  vscode.setState({ ...st, cid: id });
+  return id;
+})();
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const logEl = $('log');
@@ -329,8 +341,9 @@ async function begin(inviteText: string, p2p: boolean, folderName: string): Prom
     rtc,
     onMessage,
     onState,
-    onClosedByRelay: (_c, reason) => finish(`Session closed: ${reason}`),
+    onClosedByRelay: (code, reason) => (code === 4009 ? inUse() : finish(`Session closed: ${reason}`)),
     log: (...a) => console.log('[link]', ...a),
+    cid,
   });
   await link.start();
 }
@@ -346,7 +359,7 @@ function onState(s: LinkState, peerOnline: boolean): void {
   if (!linkUp && wasUp && currentTurn) note(`Connection lost. Claude keeps working on ${sharers()} machine; this panel catches up when it reconnects.`, 'meta');
   if (peerOnline && !helloSent && (s === 'relay' || s === 'p2p')) {
     helloSent = true;
-    void send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: sharing, name: myName || undefined });
+    void send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: sharing, name: myName || undefined, cid });
     // Anything held while offline (a prompt, a stop), in order.
     if (outbox.some((m) => m.h.t === 'prompt')) skipResync = true;
     for (const m of outbox.splice(0)) void send(m.h, m.body);
@@ -468,6 +481,9 @@ function onMessage(m: Message): void {
       break;
     case 'error':
       note(friendlyError(h.message), 'error');
+      break;
+    case 'in_use':
+      inUse();
       break;
     case 'end':
       finish(`Session ended: ${h.reason}.`);
@@ -647,9 +663,7 @@ function updateComposer(): void {
   hint.textContent =
     ending && !ended
       ? 'Wrapping up…'
-      : currentTurn
-        ? 'Esc to stop'
-        : usage?.state === 'exhausted'
+      : usage?.state === 'exhausted'
           ? `The limit is used up: waiting for ${sharer()} to extend it.`
           : !linkUp && ready
             ? 'Offline: messages are sent when the connection is back.'
@@ -1113,6 +1127,24 @@ function tickTimer(): void {
   const h = Math.floor(left / 3_600_000);
   const m = Math.floor((left % 3_600_000) / 60_000);
   timerEl.textContent = left ? `${h ? `${h}h ` : ''}${m}m left` : 'Expired';
+}
+
+/** This invite is being used in another window or on another computer: this one steps aside. */
+function inUse(): void {
+  if (ended) return;
+  ended = true;
+  ready = false;
+  currentTurn = null;
+  stopWorking();
+  // Leave quietly: the session itself goes on in the other window.
+  link?.close(false);
+  note(
+    `This invite is already in use in another window or on another computer, so this one can't join. Ask ${sharer()} to start a new session for you (they can run several at once), or keep using the window that's already connected.`,
+    'error',
+  );
+  setStatus('offline', 'Invite already in use');
+  usageLeft.textContent = 'Not connected: the invite is in use elsewhere.';
+  updateComposer();
 }
 
 function finish(text: string): void {

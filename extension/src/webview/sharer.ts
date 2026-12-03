@@ -383,6 +383,7 @@ async function connect(m: {
 }
 
 function onState(s: LinkState, peerOnline: boolean): void {
+  if (peerOnline !== lastState?.online) vscode.postMessage({ type: 'peer', online: peerOnline });
   lastState = { s, online: peerOnline };
   if (peerOnline && (s === 'relay' || s === 'p2p') && outbox.length) {
     log(`recipient back: sending ${outbox.length} held message(s)`);

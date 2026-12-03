@@ -129,6 +129,8 @@ if (!real) {
     agentEnv: { CLS_MOCK_DELAY: '4000' },
   }));
   results.push(await runCase('Wrap up ends the session', { scenario: 'wrap' }));
+  results.push(await runCase('Same invite in a second window: turned away by the relay', { scenario: 'second', recipientFlag: '--relay-only' }));
+  results.push(await runCase('Same invite, older relay: the sharer turns it away, first window keeps going', { scenario: 'second-old', recipientFlag: '--relay-only' }));
   results.push(await runCase('Chat only: no project is shared', { scenario: 'chat' }));
   results.push(await runCase('Allocation used up: session stays open for an extension', {
     scenario: 'budget',

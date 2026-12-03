@@ -209,6 +209,9 @@ export class SharerSession {
   private models: ModelChoice[] = MODEL_CHOICES;
   /** The recipient's display name ('' if they didn't give one). */
   peerName = '';
+  /** The recipient window/app this session belongs to, and whether it has left the relay. */
+  private ownerCid: string | null = null;
+  private ownerAway = true;
   ending = false;
   ended = false;
 
@@ -399,6 +402,11 @@ export class SharerSession {
     return `Usage: ${pct}${tok} · ${u.tasks} task(s) · ${Math.floor(left / 3_600_000)}h ${Math.floor((left % 3_600_000) / 60_000)}m left`;
   }
 
+  /** The recipient's connection to the relay came or went (a new window may then take over). */
+  setPeerOnline(online: boolean): void {
+    if (!online) this.ownerAway = true;
+  }
+
   /** Stop the task Claude is working on (the session keeps going). */
   async stopTask(): Promise<boolean> {
     if (!this.busy) return false;
@@ -420,6 +428,18 @@ export class SharerSession {
     const h = m.h;
     switch (h.t) {
       case 'hello':
+        if (h.role === 'recipient' && h.cid) {
+          // One recipient per session. Another window or computer with the same invite is
+          // turned away while the first is still connected (it may take over once it left).
+          if (this.ownerCid && h.cid !== this.ownerCid && !this.ownerAway) {
+            this.d.print('Someone else tried to join with the same invite from another window or computer: turned away.');
+            this.d.onActivity?.({ kind: 'info', text: 'Someone tried to join with the same invite from another window or computer. They were turned away.' });
+            await this.send({ t: 'in_use' });
+            return;
+          }
+          this.ownerCid = h.cid;
+          this.ownerAway = false;
+        }
         if (cleanName(h.name) && cleanName(h.name) !== this.peerName) {
           this.peerName = cleanName(h.name);
           this.d.print(`${this.peerName} joined.`);

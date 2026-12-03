@@ -164,7 +164,10 @@ async function main(): Promise<void> {
     role: 'sharer',
     rtc: args.p2p ? (RTCPeerConnection as unknown as new (c: RTCConfiguration) => globalThis.RTCPeerConnection) : null,
     log,
-    onState: (st, peer) => console.log(`[link] ${st}${peer ? ', recipient online' : ', waiting for recipient'}`),
+    onState: (st, peer) => {
+      console.log(`[link] ${st}${peer ? ', recipient online' : ', waiting for recipient'}`);
+      session.setPeerOnline(peer);
+    },
     onClosedByRelay: (_c, reason) => void session.shutdown(`relay closed the session: ${reason}`),
     onMessage: (m) => void session.handle(m),
   });

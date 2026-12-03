@@ -16,7 +16,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 
-const VERSION = 2;
+const VERSION = 3;
 
 export interface Env {
   ROOMS: DurableObjectNamespace<Room>;
@@ -33,6 +33,8 @@ const enc = new TextEncoder();
 const IDLE_MS = 10 * 60_000;
 /** After a side leaves on purpose, the other gets this long to finish. */
 const BYE_GRACE_MS = 30_000;
+/** A recipient window that pinged within this long still owns the session. */
+const IN_USE_MS = 70_000;
 
 const cors = {
   'access-control-allow-origin': '*',
@@ -138,6 +140,36 @@ export class Room extends DurableObject<Env> {
     if (!exp || !hashes || exp < Date.now()) return new Response('unknown or expired session', { status: 401 });
     if (!sameString(await sha256(token), hashes[role])) return new Response('invalid token', { status: 401 });
 
+    // One recipient window per session. A recipient says which window it is (cid): the
+    // same one reconnecting replaces its old socket; another one is turned away while the
+    // first is still alive (its keepalive pings within IN_USE_MS). A recipient without a
+    // cid (older extension) keeps the old behaviour.
+    const cid = (url.searchParams.get('cid') || '').slice(0, 64);
+    if (role === 'recipient' && cid) {
+      const others = this.live(role).filter((w) => {
+        const a = w.deserializeAttachment() as { cid?: string } | null;
+        return a?.cid && a.cid !== cid;
+      });
+      const alive = others.some((w) => {
+        const a = w.deserializeAttachment() as { at?: number };
+        const pong = this.ctx.getWebSocketAutoResponseTimestamp(w)?.getTime() ?? 0;
+        return Date.now() - Math.max(a.at ?? 0, pong) < IN_USE_MS;
+      });
+      if (alive) {
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        server.accept();
+        server.close(4009, 'This invite is already in use in another window or on another computer');
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      // The other window went quiet: tell the sharer it left, then this one takes over.
+      if (others.length)
+        for (const s of this.live(this.other(role)))
+          try {
+            s.send(JSON.stringify({ t: 'peer', online: false }));
+          } catch {}
+    }
+
     // A reconnect replaces the old socket for the same role.
     for (const old of this.ctx.getWebSockets(role)) {
       try {
@@ -148,7 +180,7 @@ export class Room extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [role]);
-    server.serializeAttachment({ role });
+    server.serializeAttachment({ role, cid: cid || undefined, at: Date.now() });
     await this.ctx.storage.setAlarm(exp);
 
     const other = this.other(role);

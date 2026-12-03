@@ -42,6 +42,8 @@ export interface LinkOptions {
   onMessage: (m: Message) => void;
   onState?: (s: LinkState, peerOnline: boolean) => void;
   onClosedByRelay?: (code: number, reason: string) => void;
+  /** Recipient: identifies this window/app to the relay, so another one can't take the session over. */
+  cid?: string;
   log?: (...a: unknown[]) => void;
 }
 
@@ -62,7 +64,8 @@ const STALE_MS = 15_000;
 const ACK_MS = 1_000;
 const ACK_EVERY = 32;
 
-const withSeq = (h: Header, seq: number): Header => ({ ...h, _s: seq }) as unknown as Header;
+/** _s: this message's number; _e: the sender Link's identity; _b: the oldest number it can still resend. */
+const withSeq = (h: Header, seq: number, epoch: string, base: number): Header => ({ ...h, _s: seq, _e: epoch, _b: base }) as unknown as Header;
 
 type Outgoing = { seq: number; h: Header; body?: Uint8Array; at: number };
 
@@ -99,6 +102,16 @@ export class Link {
   private watchdog: ReturnType<typeof setInterval> | null = null;
   /** Resolved whenever the relay socket opens (event-driven: no polling while hidden). */
   private relayWaiters: (() => void)[] = [];
+  /**
+   * This Link's identity: numbering restarts with every new Link (a reopened panel, a
+   * second window). When the other side's identity changes, its numbering is new too, so
+   * the counters start over instead of mistaking its messages for copies.
+   */
+  readonly epoch = Math.random().toString(36).slice(2, 10);
+  private peerEpoch: string | null = null;
+  private replacedTimes = 0;
+  /** Count from the other side's oldest resendable message (first contact, or it restarted). */
+  private rebase = false;
 
   constructor(private o: LinkOptions) {}
 
@@ -130,7 +143,7 @@ export class Link {
     const out: Outgoing = { seq: ++this.txSeq, h, body, at: Date.now() };
     this.unacked.push(out);
     try {
-      await this.transmit(withSeq(h, out.seq), body, opts);
+      await this.transmit(withSeq(h, out.seq, this.epoch, this.unacked[0]?.seq ?? out.seq), body, opts);
     } catch (e) {
       // Kept in unacked: it goes out again once a path is back.
       this.o.log?.('send failed, will resend', (e as Error).message);
@@ -166,7 +179,8 @@ export class Link {
     this.close();
   }
 
-  close(): void {
+  /** bye=false: leave without ending the session (e.g. this window was turned away). */
+  close(bye = true): void {
     this.closed = true;
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.watchdog) clearInterval(this.watchdog);
@@ -174,7 +188,7 @@ export class Link {
     for (const w of this.relayWaiters.splice(0)) w();
     this.closePeer();
     try {
-      this.ws?.close(1000, 'bye');
+      this.ws?.close(1000, bye ? 'bye' : 'leaving');
     } catch {}
     this.setState('closed');
   }
@@ -184,7 +198,9 @@ export class Link {
   private connectRelay(): void {
     if (this.closed) return;
     const base = this.o.relay.replace(/\/+$/, '').replace(/^http/, 'ws');
-    const url = `${base}/s/${encodeURIComponent(this.o.sid)}?role=${this.o.role}&token=${encodeURIComponent(this.o.token)}`;
+    const url =
+      `${base}/s/${encodeURIComponent(this.o.sid)}?role=${this.o.role}&token=${encodeURIComponent(this.o.token)}` +
+      (this.o.cid ? `&cid=${encodeURIComponent(this.o.cid)}` : '');
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
@@ -215,7 +231,14 @@ export class Link {
       if (this.ws !== ws) return;
       this.ws = null;
       this.o.log?.('relay closed', ev.code, ev.reason);
-      // 4000+ = relay ended the session on purpose (expired, bad token).
+      // An older relay lets a second window replace this one. That window is turned away
+      // by the sharer ('in_use'), so come back instead of giving up (a few times at most).
+      if (ev.code === 4001 && this.o.role === 'recipient' && this.replacedTimes++ < 5) {
+        if (!this.isP2P) this.setState('offline');
+        setTimeout(() => this.connectRelay(), 3_000);
+        return;
+      }
+      // 4000+ = relay ended the session on purpose (expired, bad token, invite in use).
       if (ev.code >= 4000) {
         this.o.onClosedByRelay?.(ev.code, ev.reason);
         this.close();
@@ -273,10 +296,31 @@ export class Link {
       void this.onSignal(m.h).catch((e) => this.o.log?.('signal error', (e as Error).message));
       return;
     }
+    const { _e: epoch, _b: base } = m.h as { _e?: string; _b?: number };
+    delete (m.h as { _e?: string })._e;
+    delete (m.h as { _b?: number })._b;
+    if (epoch && epoch !== this.peerEpoch) {
+      if (this.peerEpoch !== null) this.peerRestarted();
+      this.peerEpoch = epoch;
+      this.rebase = true;
+    }
     if (m.h.t === 'ack') return this.onAck(m.h);
     const seq = (m.h as { _s?: number })._s;
+    // A new other side may be mid-stream (the sharer kept sending while a panel was
+    // reopened): count from the oldest message it can still send us.
+    if (this.rebase && seq !== undefined) {
+      this.rebase = false;
+      this.rxSeq = (base ?? seq) - 1;
+      this.rxHold.clear();
+    }
     if (seq === undefined) return this.o.onMessage(m); // an older peer: no numbering
     delete (m.h as { _s?: number })._s;
+    // The sender can no longer resend what we're missing (it dropped it for another
+    // window): skip ahead instead of waiting for it forever.
+    if (seq !== undefined && base !== undefined && base > this.rxSeq + 1) {
+      this.rxSeq = base - 1;
+      for (const k of [...this.rxHold.keys()]) if (k <= this.rxSeq) this.rxHold.delete(k);
+    }
     if (seq <= this.rxSeq) return this.scheduleAck(); // a copy we already have
     if (seq > this.rxSeq + 1) {
       // Something before it was lost: hold this one and ask for the rest again.
@@ -293,6 +337,14 @@ export class Link {
       this.deliver(next);
     }
     this.scheduleAck();
+  }
+
+  /** The other side is a new Link (reopened or another window): its numbering starts at 1. */
+  private peerRestarted(): void {
+    this.o.log?.('the other side restarted: counting again');
+    this.rxHold.clear();
+    // What we hadn't confirmed was meant for the previous one; the newcomer resyncs itself.
+    this.unacked = [];
   }
 
   private deliver(m: Message): void {
@@ -318,7 +370,8 @@ export class Link {
     this.ackTimer = null;
     this.sinceAck = 0;
     if (this.closed) return;
-    void this.transmit({ t: 'ack', n: this.rxSeq, ...extra }, undefined, { relayOnly }).catch(() => {});
+    const ack = { t: 'ack', n: this.rxSeq, ...extra, _e: this.epoch } as unknown as Header;
+    void this.transmit(ack, undefined, { relayOnly }).catch(() => {});
   }
 
   private onAck(h: Extract<Header, { t: 'ack' }>): void {
@@ -341,7 +394,7 @@ export class Link {
         for (const out of [...this.unacked]) {
           if (this.closed || !this.unacked.includes(out)) continue;
           out.at = Date.now();
-          await this.transmit(withSeq(out.h, out.seq), out.body).catch(() => {});
+          await this.transmit(withSeq(out.h, out.seq, this.epoch, this.unacked[0]?.seq ?? out.seq), out.body).catch(() => {});
         }
       } while (this.resendAgain && !this.closed);
     } finally {

@@ -317,6 +317,9 @@ class SharePanel {
         if (typeof m.autoRun === 'boolean') await this.ctx.globalState.update(AUTO_RUN_KEY, m.autoRun);
         await this.start(m.mode === 'plan' ? { share: Number(m.share) } : { budget: Number(m.budget) }, Number(m.minutes));
         break;
+      case 'peer':
+        this.session?.setPeerOnline(!!m.online);
+        break;
       case 'recv':
         await this.session?.handle({ h: m.h as Header, body: m.body as Uint8Array | undefined } as Message);
         break;

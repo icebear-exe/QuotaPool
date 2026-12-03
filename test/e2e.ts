@@ -42,6 +42,7 @@ async function main(): Promise<void> {
   const invite = decodeInvite(await readFile(inviteFile, 'utf8'));
   const mirror = new ProjectMirror(projectDir, { exclude: [], maxFileBytes: 5 * 1024 * 1024 });
   let helloSent = false;
+  let readyOnce = false;
   let sent = false;
   let n = 0;
   let usage: Usage | null = null;
@@ -60,11 +61,12 @@ async function main(): Promise<void> {
     role: 'recipient',
     rtc: relayOnly ? null : (RTCPeerConnection as unknown as new (c: RTCConfiguration) => globalThis.RTCPeerConnection),
     log: (...a) => process.env.E2E_VERBOSE && console.log('  [link]', ...a),
+    cid: 'first-window',
     onState: (s, peer) => {
       console.log(`[${ms()}] state=${s} peer=${peer}`);
       if (peer && !helloSent && (s === 'relay' || s === 'p2p')) {
         helloSent = true;
-        void link.send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: !chat, name: 'Tester' });
+        void link.send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: !chat, name: 'Tester', cid: 'first-window' });
         // Optional earlier-session context, sent right after hello like the extension does.
         if (process.env.E2E_CONTEXT)
           void link.send({ t: 'context', title: 'Test session', level: 'Overview', text: process.env.E2E_CONTEXT, tokens: 50 });
@@ -79,6 +81,47 @@ async function main(): Promise<void> {
     await link.send({ t: 'prompt', id, text, deletes: d.deletes, conclude, model }, d.zip);
     console.log(`[${ms()}] ${conclude ? 'wrap up' : 'prompt'} ${id} sent with ${d.changed} changed file(s) via ${link.isP2P ? 'P2P' : 'relay'}`);
   };
+
+  /**
+   * Another window joins with the same invite while this one is connected: it must be
+   * turned away (by the relay, or by the sharer when the relay is older and lets it
+   * replace this window), and this window must keep working.
+   */
+  async function secondWindow(oldRelay: boolean): Promise<void> {
+    const verdict = await new Promise<string>((resolve) => {
+      let said = false;
+      const other: Link = new Link({
+        relay: invite.relay,
+        sid: invite.sid,
+        token: invite.token,
+        key: invite.key,
+        role: 'recipient',
+        rtc: null,
+        // oldRelay: no cid for the relay (it then replaces us, like an older relay would),
+        // but the hello still says which window it is, so the sharer can turn it away.
+        cid: oldRelay ? undefined : 'second-window',
+        onState: (s, peer) => {
+          if (peer && s === 'relay' && !said) {
+            said = true;
+            void other.send({ t: 'hello', role: 'recipient', v: PROTOCOL_VERSION, share: true, name: 'Intruder', cid: 'second-window' });
+          }
+        },
+        onMessage: (m) => {
+          if (m.h.t === 'in_use') {
+            other.close(false);
+            resolve('in_use from the sharer');
+          }
+          if (m.h.t === 'ready' || (m.h.t === 'hello' && m.h.hasWorkspace)) resolve(`let in (${m.h.t})`);
+        },
+        onClosedByRelay: (code) => resolve(code === 4009 ? 'refused by the relay (4009)' : `closed ${code}`),
+      });
+      void other.start();
+      setTimeout(() => resolve('no answer'), 15_000);
+    });
+    console.log(`[${ms()}] second window: ${verdict}`);
+    if (!/4009|in_use/.test(verdict)) fail(`second window was not turned away: ${verdict}`);
+    if (oldRelay) await new Promise((r) => setTimeout(r, 4_000)); // this window reconnects
+  }
 
   async function onMessage(m: Message): Promise<void> {
     const h = m.h;
@@ -101,6 +144,9 @@ async function main(): Promise<void> {
       console.log(`[${ms()}] sharer ready: ${h.files} files`);
       // Local edit after the snapshot: must reach the sharer with the prompt.
       if (!chat) await writeFile(join(projectDir, 'delta-check.txt'), 'edited locally after snapshot\n');
+      if (readyOnce) return; // a reconnect says ready again
+      readyOnce = true;
+      if (scenario === 'second' || scenario === 'second-old') await secondWindow(scenario === 'second-old');
       await sendPrompt(prompt);
     } else if (h.t === 'ev') {
       const e = h.ev;
@@ -164,7 +210,7 @@ async function main(): Promise<void> {
         if (!out?.includes(prompt)) fail('patch did not contain the expected file');
         if (!out.includes('edited locally after snapshot')) fail('local edit did not reach the sharer');
       }
-      if (scenario === 'end' || scenario === 'drop') await link.send({ t: 'end', reason: 'test finished' });
+      if (scenario === 'end' || scenario === 'drop' || scenario.startsWith('second')) await link.send({ t: 'end', reason: 'test finished' });
       else if (scenario === 'wrap') await sendPrompt('', true);
       else if (scenario === 'budget' || scenario === 'handover') await sendPrompt('second task');
       else if (scenario === 'model') await sendPrompt(process.env.E2E_PROMPT2 || 'Say hi in five words.', false, 'sonnet');

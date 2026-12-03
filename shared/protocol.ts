@@ -156,6 +156,11 @@ export type Header =
        * reconnect the recipient uses it to clear a task that ended while it was offline.
        */
       busy?: string | null;
+      /**
+       * Recipient -> sharer: which window/app this is (kept across reconnects). The sharer
+       * serves one recipient per session: a different one gets 'in_use'.
+       */
+      cid?: string;
     }
   | { t: 'sig'; sdp?: { type: string; sdp: string }; cand?: { candidate: string; sdpMid: string | null } }
   // Link-level delivery (shared/link.ts): "I have everything up to n". resend = please send
@@ -181,7 +186,9 @@ export type Header =
   | { t: 'notice'; text: string; kind?: 'info' | 'limit' }
   // Recipient -> sharer: please end (sharer sends the final changes first).
   // Sharer -> recipient: the session is over; nothing more will follow.
-  | { t: 'end'; reason: string };
+  | { t: 'end'; reason: string }
+  // Sharer -> recipient: this invite is already being used by another window or computer.
+  | { t: 'in_use' };
 
 export interface Message {
   h: Header;
